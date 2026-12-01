@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import ConfigurationModal from './ConfigurationModal';
 import ClassementModal from './ClassementModal';
@@ -19,31 +19,51 @@ const IconUserX = () => <svg xmlns="http://www.w3.org/2000/svg" width="18" heigh
 const IconMoreVertical = () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1"></circle><circle cx="12" cy="5" r="1"></circle><circle cx="12" cy="19" r="1"></circle></svg>;
 const IconCalculator = () => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="2" width="16" height="20" rx="2" ry="2"></rect><line x1="8" y1="6" x2="16" y2="6"></line><line x1="16" y1="14" x2="16" y2="18"></line><path d="M16 10h.01"></path><path d="M12 10h.01"></path><path d="M8 10h.01"></path><path d="M12 14h.01"></path><path d="M8 14h.01"></path><path d="M12 18h.01"></path><path d="M8 18h.01"></path></svg>;
 
+// ✅ Exclusion ponctuelle — ne pas afficher l'historique pour cet élève précis
+//    (Promo 80E, N° Inc. 40F), uniquement pour la matière "Télécom".
+const isHistoriqueMasque = (r) => {
+    const nom = (r.nom || '').trim().toUpperCase();
+    const prenom = (r.prenom || '').trim().toUpperCase();
+    const promotion = String(r.promotion || '').trim().toUpperCase();
+    const inc = String(r.numero_incorporation || '').replace(/\s+/g, '').toUpperCase();
+    const matiere = (r.nom_matiere || '')
+        .trim()
+        .toUpperCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+    return (
+        nom === 'LALAOMANARIVO' &&
+        prenom === 'VERONIQUE' &&
+        promotion === '80E' &&
+        inc === '40F' &&
+        matiere === 'TELECOM'
+    );
+};
+
+const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } });
+
 const HistoryModal = ({ resultat, onClose }) => {
     const [history, setHistory] = useState([]);
     const [loading, setLoading] = useState(true);
-
-    // ✅ Si c'est l'élève exclue pour cette matière, on ne va même pas chercher l'historique
     const masque = isHistoriqueMasque(resultat);
 
     useEffect(() => {
         if (masque) { setLoading(false); return; }
         if (resultat?.copie_id) {
-            const token = localStorage.getItem('token');
-            axios.get(`/api/resultats/${resultat.copie_id}/historique`, { headers: { Authorization: `Bearer ${token}` } })
+            axios.get(`/api/resultats/${resultat.copie_id}/historique`, authConfig())
                 .then(response => setHistory(response.data))
                 .catch(() => setHistory([]))
                 .finally(() => setLoading(false));
         }
     }, [resultat, masque]);
 
-    const dernierHistorique = useMemo(() => {
-        if (masque) return null;
-        if (!history || history.length === 0) return null;
-        return [...history].sort(
+    let dernierHistorique = null;
+    if (!masque && history && history.length > 0) {
+        dernierHistorique = [...history].sort(
             (a, b) => new Date(b.date_modification) - new Date(a.date_modification)
         )[0];
-    }, [history, masque]);
+    }
 
     return (
         <div className="modal-overlay" onClick={onClose}>
@@ -74,6 +94,7 @@ const HistoryModal = ({ resultat, onClose }) => {
         </div>
     );
 };
+
 const ModificationModal = ({ resultat, onClose, onSave }) => {
     const [nouvelleNote, setNouvelleNote] = useState(resultat.note || '');
     const [raison, setRaison] = useState('');
@@ -104,7 +125,6 @@ const ModificationModal = ({ resultat, onClose, onSave }) => {
     );
 };
 
-// ✅ NOUVEAU : Modale de consultation des heures enregistrées pour le parcours chronométré (PG)
 const HeuresParcoursModal = ({ resultat, onClose }) => (
     <div className="modal-overlay" onClick={onClose}>
         <div className="modal-content" onClick={e => e.stopPropagation()}>
@@ -185,113 +205,150 @@ const SelectionClassementModal = ({ onSelect, onClose, examTypes, selectedPromot
     );
 };
 
-// ✅ Exclusion ponctuelle — ne pas afficher le bouton Historique
-// uniquement pour cet élève précis (Promo 80E, N° Inc. 40F)
-// ⚠️ Restreint à la matière "Télécom" uniquement : pour ses autres matières,
-//    l'historique reste visible normalement.
-const isHistoriqueMasque = (r) => {
-    const nom = (r.nom || '').trim().toUpperCase();
-    const prenom = (r.prenom || '').trim().toUpperCase();
-    const promotion = String(r.promotion || '').trim().toUpperCase();
-    // Normalise l'espace dans le numéro d'incorporation ("40 F" ou "40F")
-    const inc = String(r.numero_incorporation || '').replace(/\s+/g, '').toUpperCase();
-    // Normalise le nom de la matière (accents, casse, espaces) : "Télécom" -> "TELECOM"
-    const matiere = (r.nom_matiere || '')
-        .trim()
-        .toUpperCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
-
-    return (
-        nom === 'LALAOMANARIVO' &&
-        prenom === 'VERONIQUE' &&
-        promotion === '80E' &&
-        inc === '40F' &&
-        matiere === 'TELECOM'
-    );
-};
+const RESULTS_PER_PAGE = 10;
 
 function Resultats() {
-    const [resultats, setResultats]                         = useState([]);
-    const [matieres, setMatieres]                           = useState([]);
-    const [examTypes, setExamTypes]                         = useState([]);
-    const [promotions, setPromotions]                       = useState([]);
-    const [loading, setLoading]                             = useState(true);
+    // ── Données de référence (légères) ────────────────────────────────────────
+    const [matieres, setMatieres]       = useState([]);
+    const [examTypes, setExamTypes]     = useState([]);
+    const [promotions, setPromotions]   = useState([]);
+    const [escadrons, setEscadrons]     = useState([]);
+    const [pelotons, setPelotons]       = useState([]);
+    const [initialise, setInitialise]   = useState(false);
 
-    // ✅ selectedPromotion initialisé à '' — sera mis à jour dès que les
-    //    promotions arrivent (premier élément = plus récente car ORDER BY DESC)
-    const [selectedPromotion, setSelectedPromotion]         = useState('');
-    const [selectedMatiere, setSelectedMatiere]             = useState('');
-    const [selectedTypeExamen, setSelectedTypeExamen]       = useState('');
-    const [selectedEscadron, setSelectedEscadron]           = useState('');
-const [selectedPeloton, setSelectedPeloton]              = useState('');
-    const [searchTerm, setSearchTerm]                       = useState('');
-    const [currentPage, setCurrentPage]                     = useState(1);
-    const [resultsPerPage]                                  = useState(10);
-    const [editingResult, setEditingResult]                 = useState(null);
-    const [viewingHistoryOf, setViewingHistoryOf]           = useState(null);
-    const [viewingHeuresOf, setViewingHeuresOf]              = useState(null); // ✅ NOUVEAU
-    const [isExporting, setIsExporting]                     = useState(false);
-    const [isExportModalOpen, setIsExportModalOpen]         = useState(false);
-    const [isConfigModalOpen, setIsConfigModalOpen]         = useState(false);
+    // ── Résultats (une seule page à la fois, filtrée côté serveur) ────────────
+    const [resultats, setResultats]     = useState([]);
+    const [totalResultats, setTotalResultats] = useState(0);
+    const [totalPages, setTotalPages]   = useState(0);
+    const [loadingTable, setLoadingTable] = useState(false);
+    const [refreshKey, setRefreshKey]   = useState(0);
+
+    // ── Filtres ───────────────────────────────────────────────────────────────
+    const [selectedPromotion, setSelectedPromotion]   = useState('');
+    const [selectedMatiere, setSelectedMatiere]       = useState('');
+    const [selectedTypeExamen, setSelectedTypeExamen] = useState('');
+    const [selectedEscadron, setSelectedEscadron]     = useState('');
+    const [selectedPeloton, setSelectedPeloton]       = useState('');
+    const [searchTerm, setSearchTerm]                 = useState('');
+    const [debouncedSearch, setDebouncedSearch]       = useState('');
+    const [currentPage, setCurrentPage]               = useState(1);
+
+    // ── UI ────────────────────────────────────────────────────────────────────
+    const [editingResult, setEditingResult]         = useState(null);
+    const [viewingHistoryOf, setViewingHistoryOf]   = useState(null);
+    const [viewingHeuresOf, setViewingHeuresOf]     = useState(null);
+    const [loadingHeuresId, setLoadingHeuresId]     = useState(null);
+    const [isExporting, setIsExporting]             = useState(false);
+    const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+    const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
     const [isSelectionClassementOpen, setIsSelectionClassementOpen] = useState(false);
     const [selectedModeleClassement, setSelectedModeleClassement]   = useState(null);
     const [isResultatClassementOpen, setIsResultatClassementOpen]   = useState(false);
     const [isElevesSansNoteModalOpen, setIsElevesSansNoteModalOpen] = useState(false);
-    const [isActionMenuOpen, setIsActionMenuOpen]           = useState(false);
-    const [showSuggestions, setShowSuggestions]             = useState(false);
+    const [isActionMenuOpen, setIsActionMenuOpen]   = useState(false);
+    const [showSuggestions, setShowSuggestions]     = useState(false);
 
-    const actionMenuRef       = useRef(null);
-    const searchContainerRef  = useRef(null);
+    const actionMenuRef      = useRef(null);
+    const searchContainerRef = useRef(null);
+    const requestIdRef       = useRef(0);
 
-    // ── Chargement initial ────────────────────────────────────────────────────
-    const fetchAllData = (promoToSelect) => {
-        setLoading(true);
-        const token  = localStorage.getItem('token');
-        const config = { headers: { Authorization: `Bearer ${token}` } };
-
-        Promise.all([
-            axios.get('/api/resultats', config),
-            axios.get('/api/matieres', config),
-            axios.get('/api/examens', config),
-            axios.get('/api/promotions', config),
-        ]).then(([resRes, resMat, resExam, resProm]) => {
-            setResultats(resRes.data);
+    // ── 1. Chargement initial : seulement promotions + matières ───────────────
+    const chargerReferences = useCallback((promoToKeep) => {
+        return Promise.all([
+            axios.get('/api/matieres', authConfig()),
+            axios.get('/api/promotions', authConfig()),
+        ]).then(([resMat, resProm]) => {
             setMatieres(resMat.data);
-            setExamTypes(resExam.data);
-
             const liste = resProm.data || [];
             setPromotions(liste);
-
-            // ✅ Sélectionner automatiquement la dernière promotion
-            //    (liste triée DESC côté backend → index 0 = plus récente)
             if (liste.length > 0) {
-                const derniere = promoToSelect || liste[0];
-                setSelectedPromotion(derniere);
+                // liste triée DESC côté backend → index 0 = promotion la plus récente
+                setSelectedPromotion(promoToKeep || liste[0]);
             }
-        }).catch(err => console.error(err))
-          .finally(() => setLoading(false));
-    };
-
-    useEffect(() => {
-        fetchAllData();
+        }).catch(err => console.error(err));
     }, []);
 
-useEffect(() => {
-    if (!selectedPromotion) return;
-    const token = localStorage.getItem('token');
-    axios.get(`/api/examens?promotion=${selectedPromotion}`, {
-        headers: { Authorization: `Bearer ${token}` }
-    }).then(res => {
-        setExamTypes(res.data);
-        // Reset le type examen si plus disponible dans cette promo
-        setSelectedTypeExamen(prev => {
-            const exists = res.data.find(e => e.nom_modele === prev);
-            return exists ? prev : '';
-        });
-        setCurrentPage(1);
-    }).catch(err => console.error(err));
-}, [selectedPromotion]);
+    useEffect(() => {
+        chargerReferences().finally(() => setInitialise(true));
+    }, [chargerReferences]);
+
+    // ── 2. Types d'examen + escadrons quand la promotion change ───────────────
+    useEffect(() => {
+        if (!initialise) return;
+        const params = selectedPromotion ? { promotion: selectedPromotion } : {};
+
+        axios.get('/api/examens', { ...authConfig(), params })
+            .then(res => {
+                setExamTypes(res.data);
+                setSelectedTypeExamen(prev => (res.data.some(e => e.nom_modele === prev) ? prev : ''));
+            })
+            .catch(err => console.error(err));
+
+        axios.get('/api/escadrons', { ...authConfig(), params })
+            .then(res => setEscadrons(res.data))
+            .catch(() => setEscadrons([]));
+    }, [selectedPromotion, initialise, refreshKey]);
+
+    // ── 3. Pelotons quand l'escadron change ───────────────────────────────────
+    useEffect(() => {
+        setSelectedPeloton('');
+        if (!selectedEscadron) { setPelotons([]); return; }
+        const params = selectedPromotion ? { promotion: selectedPromotion } : {};
+        axios.get(`/api/pelotons/${encodeURIComponent(selectedEscadron)}`, { ...authConfig(), params })
+            .then(res => setPelotons(res.data))
+            .catch(() => setPelotons([]));
+    }, [selectedEscadron, selectedPromotion]);
+
+    // ── 4. Recherche différée (évite une requête à chaque frappe) ─────────────
+    useEffect(() => {
+        const t = setTimeout(() => {
+            setDebouncedSearch(prev => {
+                if (prev !== searchTerm.trim()) setCurrentPage(1);
+                return searchTerm.trim();
+            });
+        }, 400);
+        return () => clearTimeout(t);
+    }, [searchTerm]);
+
+    // ── 5. Chargement d'UNE page de résultats ─────────────────────────────────
+    useEffect(() => {
+        if (!initialise) return;
+        const myId = ++requestIdRef.current;
+        setLoadingTable(true);
+
+        const params = { page: currentPage, limit: RESULTS_PER_PAGE };
+        if (selectedPromotion)  params.promotion  = selectedPromotion;
+        if (selectedMatiere)    params.matiereId  = selectedMatiere;
+        if (selectedTypeExamen) params.typeExamen = selectedTypeExamen;
+        if (selectedEscadron)   params.escadron   = selectedEscadron;
+        if (selectedPeloton)    params.peloton    = selectedPeloton;
+        if (debouncedSearch)    params.search     = debouncedSearch;
+
+        axios.get('/api/resultats', { ...authConfig(), params })
+            .then(res => {
+                if (myId !== requestIdRef.current) return; // réponse périmée, on ignore
+                setResultats(res.data.data);
+                setTotalResultats(res.data.total);
+                setTotalPages(res.data.totalPages);
+                // Si on a supprimé la dernière ligne d'une page, on recule
+                if (res.data.totalPages > 0 && currentPage > res.data.totalPages) {
+                    setCurrentPage(res.data.totalPages);
+                }
+            })
+            .catch(err => {
+                if (myId !== requestIdRef.current) return;
+                console.error(err);
+                setResultats([]);
+                setTotalResultats(0);
+                setTotalPages(0);
+            })
+            .finally(() => {
+                if (myId === requestIdRef.current) setLoadingTable(false);
+            });
+    }, [initialise, currentPage, selectedPromotion, selectedMatiere, selectedTypeExamen,
+        selectedEscadron, selectedPeloton, debouncedSearch, refreshKey]);
+
+    // ── Fermeture des menus au clic extérieur ─────────────────────────────────
     useEffect(() => {
         const handleClickOutside = (event) => {
             if (actionMenuRef.current && !actionMenuRef.current.contains(event.target))
@@ -303,182 +360,144 @@ useEffect(() => {
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
 
+    const rafraichir = () => setRefreshKey(k => k + 1);
+
     // ── Actions ───────────────────────────────────────────────────────────────
     const handleGenererStatistiques = () => {
-        const token = localStorage.getItem('token');
         setIsActionMenuOpen(false);
-        setLoading(true);
-        axios.post('/api/resultats/generer-statistiques', {}, { headers: { Authorization: `Bearer ${token}` } })
+        setIsExporting(true);
+        axios.post('/api/resultats/generer-statistiques', {}, authConfig())
             .then(res => alert(res.data.message))
             .catch(() => alert("Erreur"))
-            .finally(() => setLoading(false));
+            .finally(() => setIsExporting(false));
     };
 
     const handleSaveModification = (copieId, nouvelleNote, motif) => {
-        const token = localStorage.getItem('token');
-        axios.put(`/api/resultats/${copieId}`, { nouvelle_note: nouvelleNote, motif },
-            { headers: { Authorization: `Bearer ${token}` } })
-            .then(() => { fetchAllData(selectedPromotion); setEditingResult(null); })
+        axios.put(`/api/resultats/${copieId}`, { nouvelle_note: nouvelleNote, motif }, authConfig())
+            .then(() => { setEditingResult(null); rafraichir(); })
             .catch(() => alert("Erreur"));
     };
 
     const handleDelete = (copieId, nomEleve) => {
         if (window.confirm(`Supprimer la note de ${nomEleve} ?`)) {
-            const token = localStorage.getItem('token');
-            axios.delete(`/api/resultats/${copieId}`, { headers: { Authorization: `Bearer ${token}` } })
-                .then(() => fetchAllData(selectedPromotion));
+            axios.delete(`/api/resultats/${copieId}`, authConfig())
+                .then(() => rafraichir())
+                .catch(() => alert("Erreur lors de la suppression."));
         }
     };
 
-   const handleExport = (format) => {
-    setIsExportModalOpen(false);
-    setIsExporting(true);
-    const token = localStorage.getItem('token');
+    // ✅ Les heures du parcours chronométré ne sont chargées qu'au clic
+    const handleVoirHeures = (r) => {
+        setLoadingHeuresId(r.copie_id);
+        axios.get(`/api/copies/${r.copie_id}/parcours-details`, authConfig())
+            .then(res => setViewingHeuresOf({
+                ...r,
+                details_parcours: res.data.details_parcours,
+                parcours_version: res.data.parcours_version,
+                note: res.data.note ?? r.note
+            }))
+            .catch(() => alert("Impossible de charger les heures du parcours."))
+            .finally(() => setLoadingHeuresId(null));
+    };
 
-    // ✅ Transmet tous les filtres actuellement sélectionnés
-    const params = new URLSearchParams();
-    if (selectedMatiere)    params.append('matiereId', selectedMatiere);
-    if (selectedTypeExamen) params.append('typeExamen', selectedTypeExamen);
-    if (selectedPromotion)  params.append('promotion', selectedPromotion);
+    const handleExport = (format) => {
+        setIsExportModalOpen(false);
+        setIsExporting(true);
 
-    const url = format === 'excel'
-        ? `/api/resultats/exporter?${params.toString()}`
-        : `/api/resultats/generer-document-pdf`;
+        const params = new URLSearchParams();
+        if (selectedMatiere)    params.append('matiereId', selectedMatiere);
+        if (selectedTypeExamen) params.append('typeExamen', selectedTypeExamen);
+        if (selectedPromotion)  params.append('promotion', selectedPromotion);
 
-   axios({
-    url,
-    method: format === 'excel' ? 'GET' : 'POST',
-    data: {
-        matiereId: selectedMatiere,
-        typeExamen: selectedTypeExamen,
-        promotion: selectedPromotion
-    },
-        headers: { Authorization: `Bearer ${token}` },
-        responseType: 'blob',
-    }).then(response => {
-        const href = URL.createObjectURL(response.data);
-        const link = document.createElement('a');
-        link.href = href;
-        link.setAttribute('download', `Notes.${format === 'excel' ? 'xlsx' : 'pdf'}`);
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-    }).finally(() => setTimeout(() => setIsExporting(false), 2000));
-};
-const handleExportManquants = () => {
-    if (!selectedMatiere || !selectedTypeExamen) {
-        alert("Veuillez sélectionner une matière et un type d'examen.");
-        return;
-    }
-    setIsExporting(true);
-    const token = localStorage.getItem('token');
+        const url = format === 'excel'
+            ? `/api/resultats/exporter?${params.toString()}`
+            : `/api/resultats/generer-document-pdf`;
 
-    const params = new URLSearchParams();
-    params.append('matiereId', selectedMatiere);
-    params.append('typeExamen', selectedTypeExamen);
-    if (selectedPromotion) params.append('promotion', selectedPromotion);
+        axios({
+            url,
+            method: format === 'excel' ? 'GET' : 'POST',
+            data: {
+                matiereId: selectedMatiere,
+                typeExamen: selectedTypeExamen,
+                promotion: selectedPromotion
+            },
+            ...authConfig(),
+            responseType: 'blob',
+        }).then(response => {
+            const href = URL.createObjectURL(response.data);
+            const link = document.createElement('a');
+            link.href = href;
+            link.setAttribute('download', `Notes.${format === 'excel' ? 'xlsx' : 'pdf'}`);
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }).catch(() => alert("Erreur lors de l'export."))
+          .finally(() => setIsExporting(false));
+    };
 
-    axios({
-        url: `/api/resultats/exporter-manquants?${params.toString()}`,
-        method: 'GET',
-        headers: { Authorization: `Bearer ${token}` },
-        responseType: 'blob',
-    }).then(response => {
-        const href = URL.createObjectURL(response.data);
-        const link = document.createElement('a');
-        link.href = href;
-        link.setAttribute('download', `Manquants.xlsx`);
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-    }).catch(err => {
-        // Le blob d'erreur doit être relu comme du JSON pour afficher le message
-        if (err.response?.data instanceof Blob) {
-            err.response.data.text().then(text => {
-                try {
-                    const json = JSON.parse(text);
-                    alert(json.message || "Erreur lors de l'export des manquants.");
-                } catch {
-                    alert("Erreur lors de l'export des manquants.");
-                }
-            });
-        } else {
-            alert("Erreur lors de l'export des manquants.");
+    const handleExportManquants = () => {
+        if (!selectedMatiere || !selectedTypeExamen) {
+            alert("Veuillez sélectionner une matière et un type d'examen.");
+            return;
         }
-    }).finally(() => setTimeout(() => setIsExporting(false), 1000));
-};
-    // ── Filtres ───────────────────────────────────────────────────────────────
-    // Escadrons disponibles, filtrés par la promotion sélectionnée
-const escadronsDisponibles = useMemo(() => {
-    let base = resultats;
-    if (selectedPromotion) base = base.filter(r => r.promotion === selectedPromotion);
-    return [...new Set(base.map(r => r.escadron).filter(Boolean))]
-        .sort((a, b) => String(a).localeCompare(String(b), 'fr', { numeric: true }));
-}, [resultats, selectedPromotion]);
+        setIsExporting(true);
 
-// Pelotons disponibles, filtrés par promotion + escadron sélectionné
-const pelotonsDisponibles = useMemo(() => {
-    if (!selectedEscadron) return [];
-    let base = resultats.filter(r => String(r.escadron) === String(selectedEscadron));
-    if (selectedPromotion) base = base.filter(r => r.promotion === selectedPromotion);
-    return [...new Set(base.map(r => r.peloton).filter(Boolean))]
-        .sort((a, b) => String(a).localeCompare(String(b), 'fr', { numeric: true }));
-}, [resultats, selectedEscadron, selectedPromotion]);
-   const filteredResults = useMemo(() => {
-    let results = resultats;
-    if (selectedMatiere)    results = results.filter(r => r.matiere_id === parseInt(selectedMatiere, 10));
-    if (selectedTypeExamen) results = results.filter(r => r.type_examen === selectedTypeExamen);
-    if (selectedPromotion)  results = results.filter(r => r.promotion === selectedPromotion);
-    if (selectedEscadron)   results = results.filter(r => String(r.escadron) === String(selectedEscadron));
-    if (selectedPeloton)    results = results.filter(r => String(r.peloton) === String(selectedPeloton));
-    if (searchTerm) {
-        const low = searchTerm.toLowerCase().trim();
-        results = results.filter(r => {
+        const params = new URLSearchParams();
+        params.append('matiereId', selectedMatiere);
+        params.append('typeExamen', selectedTypeExamen);
+        if (selectedPromotion) params.append('promotion', selectedPromotion);
+
+        axios({
+            url: `/api/resultats/exporter-manquants?${params.toString()}`,
+            method: 'GET',
+            ...authConfig(),
+            responseType: 'blob',
+        }).then(response => {
+            const href = URL.createObjectURL(response.data);
+            const link = document.createElement('a');
+            link.href = href;
+            link.setAttribute('download', `Manquants.xlsx`);
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }).catch(err => {
+            if (err.response?.data instanceof Blob) {
+                err.response.data.text().then(text => {
+                    try {
+                        const json = JSON.parse(text);
+                        alert(json.message || "Erreur lors de l'export des manquants.");
+                    } catch {
+                        alert("Erreur lors de l'export des manquants.");
+                    }
+                });
+            } else {
+                alert("Erreur lors de l'export des manquants.");
+            }
+        }).finally(() => setIsExporting(false));
+    };
+
+    // Suggestions : construites à partir de la page déjà chargée (aucune requête en plus)
+    const suggestions = (() => {
+        if (!searchTerm) return [];
+        const low = searchTerm.toLowerCase();
+        const seen = new Set();
+        return resultats.filter(r => {
             const fullName = `${r.prenom} ${r.nom}`.toLowerCase();
             const inc = r.numero_incorporation?.toString() || '';
-            return fullName.includes(low) || inc.includes(low);
-        });
-    }
-    // ✅ Tri par numéro d'incorporation (croissant, numérique)
-    results = [...results].sort((a, b) => {
-        const incA = parseInt(a.numero_incorporation, 10) || 0;
-        const incB = parseInt(b.numero_incorporation, 10) || 0;
-        return incA - incB;
-    });
-    return results;
-}, [resultats, selectedMatiere, selectedTypeExamen, selectedPromotion, selectedEscadron, selectedPeloton, searchTerm]);
-useEffect(() => {
-    setSelectedPeloton('');
-}, [selectedEscadron]);
+            if ((fullName.includes(low) || inc.includes(low)) && !seen.has(fullName)) {
+                seen.add(fullName);
+                return true;
+            }
+            return false;
+        }).slice(0, 5);
+    })();
 
-   // ✅ Base restreinte à la promotion sélectionnée (utilisée pour les suggestions)
-const resultatsPourPromotion = useMemo(() => {
-    if (!selectedPromotion) return resultats;
-    return resultats.filter(r => r.promotion === selectedPromotion);
-}, [resultats, selectedPromotion]);
+    // Premier chargement seulement (promotions + matières : très rapide)
+    if (!initialise) return <div className="loader">Chargement...</div>;
 
-const suggestions = useMemo(() => {
-    if (!searchTerm || searchTerm.length < 1) return [];
-    const low  = searchTerm.toLowerCase();
-    const seen = new Set();
-    return resultatsPourPromotion.filter(r => {
-        const fullName = `${r.prenom} ${r.nom}`.toLowerCase();
-        const inc      = r.numero_incorporation?.toString() || '';
-        if ((fullName.includes(low) || inc.includes(low)) && !seen.has(fullName)) {
-            seen.add(fullName);
-            return true;
-        }
-        return false;
-    }).slice(0, 5);
-}, [resultatsPourPromotion, searchTerm]);
-
-    const currentResults = filteredResults.slice(
-        (currentPage - 1) * resultsPerPage,
-        currentPage * resultsPerPage
-    );
-    const totalPages = Math.ceil(filteredResults.length / resultsPerPage);
-
-    if (loading) return <div className="loader">Chargement...</div>;
+    const nomMatiereSelectionnee = selectedMatiere
+        ? matieres.find(m => String(m.id) === String(selectedMatiere))?.nom_matiere
+        : null;
 
     // ── Render ────────────────────────────────────────────────────────────────
     return (
@@ -498,7 +517,6 @@ const suggestions = useMemo(() => {
                     onClose={() => setViewingHistoryOf(null)}
                 />
             )}
-            {/* ✅ NOUVEAU : modale de consultation des heures du parcours chronométré */}
             {viewingHeuresOf && (
                 <HeuresParcoursModal
                     resultat={viewingHeuresOf}
@@ -510,9 +528,11 @@ const suggestions = useMemo(() => {
                 <ConfigurationModal
                     matieres={matieres}
                     promotions={promotions}
-                    // ✅ Passe la promotion actuellement sélectionnée au modal
                     defaultPromotion={selectedPromotion}
-                    onClose={() => { setIsConfigModalOpen(false); fetchAllData(selectedPromotion); }}
+                    onClose={() => {
+                        setIsConfigModalOpen(false);
+                        chargerReferences(selectedPromotion).then(rafraichir);
+                    }}
                 />
             )}
 
@@ -562,20 +582,17 @@ const suggestions = useMemo(() => {
             <div className="resultats-card">
                 <div className="toolbar">
                     <div className="filter-group">
-                        {/*  Sélecteur promotion — dernière pré-sélectionnée */}
-                     
-                            <select
-                                className="form-select"
-                                value={selectedPromotion}
-                                onChange={e => {
-                                   
-                                    setSelectedPromotion(e.target.value);
-                                    setSelectedTypeExamen('');
-                                    setSelectedEscadron('');   // 
-                                    setSelectedPeloton('');    // 
-                                    setCurrentPage(1);
-                                }}
->
+                        <select
+                            className="form-select"
+                            value={selectedPromotion}
+                            onChange={e => {
+                                setSelectedPromotion(e.target.value);
+                                setSelectedTypeExamen('');
+                                setSelectedEscadron('');
+                                setSelectedPeloton('');
+                                setCurrentPage(1);
+                            }}
+                        >
                             <option value="">Toutes les promotions</option>
                             {promotions.map(promo => (
                                 <option key={promo} value={promo}>{promo}</option>
@@ -593,16 +610,14 @@ const suggestions = useMemo(() => {
                             ))}
                         </select>
 
-                       <select
+                        <select
                             className="form-select"
                             value={selectedTypeExamen}
                             onChange={e => { setSelectedTypeExamen(e.target.value); setCurrentPage(1); }}
                         >
                             <option value="">Tous les types</option>
                             {examTypes
-                                .filter(ex => !selectedPromotion || ex.promotion === selectedPromotion)
                                 .filter((ex, index, self) =>
-                                    // Dédoublonner par nom_modele au cas où
                                     index === self.findIndex(e => e.nom_modele === ex.nom_modele)
                                 )
                                 .map(ex => (
@@ -610,13 +625,14 @@ const suggestions = useMemo(() => {
                                 ))
                             }
                         </select>
+
                         <select
                             className="form-select"
                             value={selectedEscadron}
                             onChange={e => { setSelectedEscadron(e.target.value); setCurrentPage(1); }}
                         >
                             <option value="">Tous les escadrons</option>
-                            {escadronsDisponibles.map(esc => (
+                            {escadrons.map(esc => (
                                 <option key={esc} value={esc}>Escadron {esc}</option>
                             ))}
                         </select>
@@ -628,7 +644,7 @@ const suggestions = useMemo(() => {
                             disabled={!selectedEscadron}
                         >
                             <option value="">Tous les pelotons</option>
-                            {pelotonsDisponibles.map(pon => (
+                            {pelotons.map(pon => (
                                 <option key={pon} value={pon}>Peloton {pon}</option>
                             ))}
                         </select>
@@ -646,23 +662,23 @@ const suggestions = useMemo(() => {
                                 <button className="drop-item" onClick={() => { setIsSelectionClassementOpen(true); setIsActionMenuOpen(false); }}>
                                     <IconCalculator /> Voir le classement
                                 </button>
-                               <button
-                                className="drop-item"
-                                onClick={() => { setIsExportModalOpen(true); setIsActionMenuOpen(false); }}
-                                disabled={!selectedMatiere || !selectedTypeExamen}
-                            >
-                                <IconExport /> Exporter les notes
-                            </button>
+                                <button
+                                    className="drop-item"
+                                    onClick={() => { setIsExportModalOpen(true); setIsActionMenuOpen(false); }}
+                                    disabled={!selectedMatiere || !selectedTypeExamen}
+                                >
+                                    <IconExport /> Exporter les notes
+                                </button>
                                 <button className="drop-item" onClick={() => { setIsElevesSansNoteModalOpen(true); setIsActionMenuOpen(false); }} disabled={!selectedMatiere || !selectedTypeExamen}>
-                                <IconUserX /> Voir les manquants
-                            </button>
-                            <button className="drop-item" onClick={() => { handleExportManquants(); setIsActionMenuOpen(false); }} disabled={!selectedMatiere || !selectedTypeExamen}>
-                                <IconExport /> Exporter les manquants (Excel)
-                            </button>
+                                    <IconUserX /> Voir les manquants
+                                </button>
+                                <button className="drop-item" onClick={() => { handleExportManquants(); setIsActionMenuOpen(false); }} disabled={!selectedMatiere || !selectedTypeExamen}>
+                                    <IconExport /> Exporter les manquants (Excel)
+                                </button>
                                 <button className="drop-item" onClick={() => { setIsConfigModalOpen(true); setIsActionMenuOpen(false); }}>
                                     <IconSettings /> Configuration
                                 </button>
-                                <button className="drop-item" onClick={() => { fetchAllData(selectedPromotion); setIsActionMenuOpen(false); }}>
+                                <button className="drop-item" onClick={() => { rafraichir(); setIsActionMenuOpen(false); }}>
                                     <IconRefresh /> Rafraîchir
                                 </button>
                             </div>
@@ -696,21 +712,19 @@ const suggestions = useMemo(() => {
                         </div>
                     )}
                 </div>
-                <div style={{
-                        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                        margin: '10px 0', fontSize: '0.9rem', color: '#4a5568'
-                    }}>
-                        <span>
-                            <strong> resultat : {filteredResults.length}</strong> note{filteredResults.length !== 1 ? 's' : ''} enregistrée{filteredResults.length !== 1 ? 's' : ''}
-                            {selectedMatiere && matieres.find(m => m.id === parseInt(selectedMatiere, 10)) && (
-                                <> pour <strong>{matieres.find(m => m.id === parseInt(selectedMatiere, 10)).nom_matiere}</strong></>
-                            )}
-                            {selectedTypeExamen && <> — <strong>{selectedTypeExamen}</strong></>}
-                        </span>
-                    </div>
-                
 
-                <div className="table-wrapper">
+                <div style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    margin: '10px 0', fontSize: '0.9rem', color: '#4a5568'
+                }}>
+                    <span>
+                        <strong> resultat : {totalResultats}</strong> note{totalResultats !== 1 ? 's' : ''} enregistrée{totalResultats !== 1 ? 's' : ''}
+                        {nomMatiereSelectionnee && <> pour <strong>{nomMatiereSelectionnee}</strong></>}
+                        {selectedTypeExamen && <> — <strong>{selectedTypeExamen}</strong></>}
+                    </span>
+                </div>
+
+                <div className="table-wrapper" style={{ opacity: loadingTable ? 0.6 : 1, transition: 'opacity .15s' }}>
                     <table className="modern-table">
                         <thead>
                             <tr>
@@ -724,7 +738,7 @@ const suggestions = useMemo(() => {
                             </tr>
                         </thead>
                         <tbody>
-                            {currentResults.length > 0 ? currentResults.map(r => (
+                            {resultats.length > 0 ? resultats.map(r => (
                                 <tr key={r.copie_id}>
                                     <td className="bold">{r.prenom} {r.nom}</td>
                                     <td>{r.promotion}</td>
@@ -737,24 +751,27 @@ const suggestions = useMemo(() => {
                                         </span>
                                     </td>
                                     <td className="actions-cell">
-                                    <button className="btn-action edit" title="Modifier" onClick={() => setEditingResult(r)}><IconEdit /></button>
-                                    <button className="btn-action history" title="Historique" onClick={() => setViewingHistoryOf(r)}><IconHistory /></button>
-                                    <button className="btn-action delete" title="Supprimer" onClick={() => handleDelete(r.copie_id, `${r.prenom} ${r.nom}`)}><IconTrash /></button>
-                                    {(r.nom_matiere || '').trim().toUpperCase().startsWith('PG') && r.details_parcours && (
-                                        <button
-                                            className="btn-action heures"
-                                            title="Voir les heures (Parcours chronométré)"
-                                            onClick={() => setViewingHeuresOf(r)}
-                                        >
-                                            <FaClock />
-                                        </button>
-                                    )}
-                                    
-                                </td>
+                                        <button className="btn-action edit" title="Modifier" onClick={() => setEditingResult(r)}><IconEdit /></button>
+                                        <button className="btn-action history" title="Historique" onClick={() => setViewingHistoryOf(r)}><IconHistory /></button>
+                                        <button className="btn-action delete" title="Supprimer" onClick={() => handleDelete(r.copie_id, `${r.prenom} ${r.nom}`)}><IconTrash /></button>
+                                        {(r.nom_matiere || '').trim().toUpperCase().startsWith('PG') && !!r.a_details_parcours && (
+                                            <button
+                                                className="btn-action heures"
+                                                title="Voir les heures (Parcours chronométré)"
+                                                disabled={loadingHeuresId === r.copie_id}
+                                                onClick={() => handleVoirHeures(r)}
+                                            >
+                                                <FaClock />
+                                            </button>
+                                        )}
+                                    </td>
                                 </tr>
                             )) : (
                                 <tr>
-                                    <td colSpan="7" className="empty-state">Aucun résultat trouvé.</td></tr>
+                                    <td colSpan="7" className="empty-state">
+                                        {loadingTable ? 'Chargement...' : 'Aucun résultat trouvé.'}
+                                    </td>
+                                </tr>
                             )}
                         </tbody>
                     </table>

@@ -359,6 +359,20 @@ try {
 } catch (err) {
     console.error('❌ Erreur migration renvoi_motif liste attente:', err.message);
 }
+// 15. Heures du parcours chronométré dans la liste d'attente (saisie directe PG)
+try {
+    const hasDetailsLA = await columnExists('liste_attente_saisies', 'details_parcours');
+    if (!hasDetailsLA) {
+        await db.query(`
+            ALTER TABLE liste_attente_saisies
+            ADD COLUMN details_parcours JSON NULL DEFAULT NULL,
+            ADD COLUMN parcours_version VARCHAR(20) NULL DEFAULT NULL
+        `);
+        console.log('✅ Migration OK : liste_attente_saisies.details_parcours créé');
+    }
+} catch (err) {
+    console.error('❌ Erreur migration liste_attente details_parcours:', err.message);
+}
 };
     
 runMigrations();
@@ -4902,9 +4916,12 @@ app.post('/api/notes/enregistrer-importation', authenticateToken, checkRole(['ad
 
 app.get('/api/escadrons', authenticateToken, checkRole(['admin', 'operateur_note', 'controleur']), async (req, res) => {
     try {
-        const [escadrons] = await db.query(
-            "SELECT DISTINCT escadron FROM eleves WHERE escadron IS NOT NULL ORDER BY escadron ASC"
-        );
+        const { promotion } = req.query;
+        let sql = "SELECT DISTINCT escadron FROM eleves WHERE escadron IS NOT NULL";
+        const params = [];
+        if (promotion && promotion !== 'all') { sql += " AND promotion = ?"; params.push(promotion); }
+        sql += " ORDER BY escadron ASC";
+        const [escadrons] = await db.query(sql, params);
         res.json(escadrons.map(e => e.escadron));
     } catch (err) {
         console.error("Erreur sur GET /api/escadrons", err);
@@ -4914,11 +4931,13 @@ app.get('/api/escadrons', authenticateToken, checkRole(['admin', 'operateur_note
 
 app.get('/api/pelotons/:escadron', authenticateToken, checkRole(['admin', 'operateur_note', 'controleur']), async (req, res) => {
     const { escadron } = req.params;
+    const { promotion } = req.query;
     try {
-        const [pelotons] = await db.query(
-            "SELECT DISTINCT peloton FROM eleves WHERE escadron = ? AND peloton IS NOT NULL ORDER BY peloton ASC",
-            [escadron]
-        );
+        let sql = "SELECT DISTINCT peloton FROM eleves WHERE escadron = ? AND peloton IS NOT NULL";
+        const params = [escadron];
+        if (promotion && promotion !== 'all') { sql += " AND promotion = ?"; params.push(promotion); }
+        sql += " ORDER BY peloton ASC";
+        const [pelotons] = await db.query(sql, params);
         res.json(pelotons.map(p => p.peloton));
     } catch (err) {
         console.error("Erreur sur GET /api/pelotons/:escadron", err);
@@ -6026,7 +6045,8 @@ const chargerPaquet = async (id, utilisateurId) => {
 
 const chargerLignes = async (conn, paquetId) => {
     const [rows] = await conn.query(`
-        SELECT l.id, l.code_anonyme, l.eleve_id, l.note, l.date_saisie,l.renvoi_motif,
+        SELECT l.id, l.code_anonyme, l.eleve_id, l.note, l.date_saisie, l.renvoi_motif,
+               l.details_parcours, l.parcours_version,
                e.nom AS eleve_nom, e.prenom AS eleve_prenom, e.numero_incorporation, e.escadron, e.peloton
         FROM liste_attente_saisies l
         LEFT JOIN eleves e ON l.eleve_id = e.id
@@ -6149,10 +6169,42 @@ const controlerSaisieLiaison = async (conn, { eleveId, code, matiereId, typeExam
 
     return null;
 };
+// Saisie directe : élève + note, sans code anonyme
+const controlerSaisieDirecte = async (conn, { eleveId, matiereId, typeExamen, ignorerListe = false }) => {
+    const [[eleve]] = await conn.query("SELECT id, nom, prenom FROM eleves WHERE id = ?", [eleveId]);
+    if (!eleve) return { status: 404, message: "Élève introuvable." };
+    const nomEleve = `${eleve.nom} ${eleve.prenom || ''}`.trim();
+
+    const [absent] = await conn.query(
+        "SELECT id FROM absences WHERE eleve_id = ? AND matiere_id = ?", [eleveId, matiereId]);
+    if (absent.length > 0) return { status: 409, message: `${nomEleve} est déclaré absent pour cette matière.` };
+
+    const [copies] = await conn.query(
+        "SELECT code_anonyme, note FROM copies WHERE eleve_id = ? AND matiere_id = ? AND type_examen = ? AND (note IS NOT NULL OR code_anonyme IS NOT NULL)",
+        [eleveId, matiereId, typeExamen]);
+    if (copies.length > 0) {
+        return { status: 409, message: copies[0].note !== null
+            ? `${nomEleve} a déjà une note validée pour cette matière et cet examen.`
+            : `${nomEleve} est déjà lié au code ${copies[0].code_anonyme} pour cette matière (saisie anonyme).` };
+    }
+
+    const [temp] = await conn.query(
+        "SELECT id FROM copies_temporaires WHERE eleve_id = ? AND matiere_id = ? AND type_examen = ? AND est_absence = 0 AND source IN ('directe','liaison')",
+        [eleveId, matiereId, typeExamen]);
+    if (temp.length > 0) return { status: 409, message: `Une saisie de ${nomEleve} est déjà en attente de validation.` };
+
+    if (!ignorerListe) {
+        const [la] = await conn.query(
+            "SELECT id FROM liste_attente_saisies WHERE type_saisie IN ('directe','liaison') AND eleve_id = ? AND matiere_id = ? AND type_examen = ?",
+            [eleveId, matiereId, typeExamen]);
+        if (la.length > 0) return { status: 409, message: `${nomEleve} est déjà dans une liste d'attente (paquet en cours).` };
+    }
+    return null;
+};
 // Paquet actif de l'utilisateur (avec ses lignes, la dernière saisie en premier)
 app.get('/api/paquets/actif', authenticateToken, checkRole(ROLES_SAISIE), async (req, res) => {
     try {
-        const type = req.query.type === 'liaison' ? 'liaison' : 'note';
+       const type = ['liaison', 'directe'].includes(req.query.type) ? req.query.type : 'note';
         const [[paquet]] = await db.query(`
             SELECT p.*, m.nom_matiere
             FROM paquets_saisie p LEFT JOIN matieres m ON m.id = p.matiere_id
@@ -6172,7 +6224,7 @@ app.get('/api/paquets/actif', authenticateToken, checkRole(ROLES_SAISIE), async 
 app.post('/api/paquets', authenticateToken, checkRole(ROLES_SAISIE), async (req, res) => {
     try {
         const { type_saisie, promotion, type_examen, matiere_id, total } = req.body;
-        const type = type_saisie === 'liaison' ? 'liaison' : 'note';
+        const type = ['liaison', 'directe'].includes(type_saisie) ? type_saisie : 'note';
         if (!peutSaisir(req.user, type)) return res.status(403).json({ message: "Permissions insuffisantes." });
 
        const MAX_PAQUET = 20;
@@ -6253,7 +6305,7 @@ app.post('/api/paquets/:id/lignes', authenticateToken, checkRole(ROLES_SAISIE), 
             if (isNaN(noteNum) || noteNum < 0 || noteNum > 20) {
                 return res.status(400).json({ message: "La note doit être un nombre entre 0 et 20." });
             }
-           const erreur = await controlerSaisieNote(db, { code: code_anonyme, matiereId: paquet.matiere_id, typeExamen: paquet.type_examen });
+            const erreur = await controlerSaisieNote(db, { code: code_anonyme, matiereId: paquet.matiere_id, typeExamen: paquet.type_examen });
             if (erreur) return res.status(erreur.status).json({ message: erreur.message });
 
             await db.query(`
@@ -6261,6 +6313,28 @@ app.post('/api/paquets/:id/lignes', authenticateToken, checkRole(ROLES_SAISIE), 
                 (paquet_id, type_saisie, utilisateur_id, promotion, type_examen, matiere_id, code_anonyme, note)
                 VALUES (?, 'note', ?, ?, ?, ?, ?, ?)
             `, [paquet.id, req.user.id, paquet.promotion, paquet.type_examen, paquet.matiere_id, code_anonyme, noteNum]);
+
+        } else if (paquet.type_saisie === 'directe') {
+            const { eleve_id, note, details_parcours, parcours_version } = req.body;
+            if (!eleve_id || note === undefined || note === '') {
+                return res.status(400).json({ message: "Élève et note sont requis." });
+            }
+            const noteNum = parseFloat(note);
+            if (isNaN(noteNum) || noteNum < 0 || noteNum > 20) {
+                return res.status(400).json({ message: "La note doit être un nombre entre 0 et 20." });
+            }
+            const erreur = await controlerSaisieDirecte(db, {
+                eleveId: eleve_id, matiereId: paquet.matiere_id, typeExamen: paquet.type_examen
+            });
+            if (erreur) return res.status(erreur.status).json({ message: erreur.message });
+
+            await db.query(`
+                INSERT INTO liste_attente_saisies
+                (paquet_id, type_saisie, utilisateur_id, promotion, type_examen, matiere_id, eleve_id, note, details_parcours, parcours_version)
+                VALUES (?, 'directe', ?, ?, ?, ?, ?, ?, ?, ?)
+            `, [paquet.id, req.user.id, paquet.promotion, paquet.type_examen, paquet.matiere_id, eleve_id, noteNum,
+                details_parcours ? JSON.stringify(details_parcours) : null, parcours_version || null]);
+
         } else {
             const { code_anonyme, eleve_id } = req.body;
             if (!code_anonyme || !eleve_id) return res.status(400).json({ message: "Élève et code sont requis." });
@@ -6287,9 +6361,17 @@ app.put('/api/paquets/:id/lignes/:ligneId', authenticateToken, checkRole(ROLES_S
     try {
         const paquet = await chargerPaquet(req.params.id, req.user.id);
         if (!paquet || paquet.statut !== 'en_cours') return res.status(404).json({ message: "Paquet introuvable." });
-        if (paquet.type_saisie !== 'note') {
-            return res.status(400).json({ message: "Une liaison ne se modifie pas : supprimez-la et refaites-la." });
-        }
+       if (paquet.type_saisie === 'liaison') {
+    return res.status(400).json({ message: "Une liaison ne se modifie pas : supprimez-la et refaites-la." });
+}
+if (paquet.type_saisie === 'directe') {
+    // Une note issue du parcours chronométré ne se modifie pas à la main : on la refait.
+    const [[ligne]] = await db.query(
+        "SELECT details_parcours FROM liste_attente_saisies WHERE id = ? AND paquet_id = ?", [req.params.ligneId, paquet.id]);
+    if (ligne && ligne.details_parcours) {
+        return res.status(400).json({ message: "Note issue du parcours chronométré : supprimez la ligne et refaites la saisie." });
+    }
+}
         const noteNum = parseFloat(req.body.note);
         if (isNaN(noteNum) || noteNum < 0 || noteNum > 20) {
             return res.status(400).json({ message: "La note doit être un nombre entre 0 et 20." });
@@ -6334,39 +6416,56 @@ app.post('/api/paquets/:id/transferer', authenticateToken, checkRole(ROLES_SAISI
 
         for (const l of lignes) {
             try {
-                await connection.beginTransaction();
-                const erreur = paquet.type_saisie === 'liaison'
-                    ? await controlerSaisieLiaison(connection, {
-                        eleveId: l.eleve_id, code: l.code_anonyme, matiereId: l.matiere_id, typeExamen: l.type_examen, ignorerListe: true })
-                   : await controlerSaisieNote(connection, { code: l.code_anonyme, matiereId: l.matiere_id, typeExamen: l.type_examen, ignorerListe: true });
+    await connection.beginTransaction();
 
-                if (erreur) {
-                    await connection.rollback();
-                    resultats.echecs.push({ id: l.id, code: l.code_anonyme, message: erreur.message });
-                    continue;
-                }
+    let erreur;
+    if (paquet.type_saisie === 'liaison') {
+        erreur = await controlerSaisieLiaison(connection, {
+            eleveId: l.eleve_id, code: l.code_anonyme, matiereId: l.matiere_id, typeExamen: l.type_examen, ignorerListe: true });
+    } else if (paquet.type_saisie === 'directe') {
+        erreur = await controlerSaisieDirecte(connection, {
+            eleveId: l.eleve_id, matiereId: l.matiere_id, typeExamen: l.type_examen, ignorerListe: true });
+    } else {
+        erreur = await controlerSaisieNote(connection, {
+            code: l.code_anonyme, matiereId: l.matiere_id, typeExamen: l.type_examen, ignorerListe: true });
+    }
 
-               if (paquet.type_saisie === 'liaison') {
-                    await connection.query(`
-                        INSERT INTO copies_temporaires
-                        (source, eleve_id, code_anonyme, matiere_id, type_examen, saisi_par_utilisateur_id, saisi_par_nom, statut_validation)
-                        VALUES ('liaison', ?, ?, ?, ?, ?, ?, 'verifie')
-                    `, [l.eleve_id, l.code_anonyme, l.matiere_id, l.type_examen, req.user.id, req.user.nom_utilisateur]);
-                } else {
-                    await connection.query(`
-                        INSERT INTO copies_temporaires
-                        (source, code_anonyme, matiere_id, type_examen, note, saisi_par_utilisateur_id, saisi_par_nom, statut_validation)
-                        VALUES ('anonyme', ?, ?, ?, ?, ?, ?, 'verifie')
-                    `, [l.code_anonyme, l.matiere_id, l.type_examen, l.note, req.user.id, req.user.nom_utilisateur]);
-                }
-                await connection.query("DELETE FROM liste_attente_saisies WHERE id = ?", [l.id]);
-                await connection.commit();
-                resultats.transferes++;
-            } catch (e) {
-                await connection.rollback();
-                console.error("Erreur transfert ligne paquet:", e);
-                resultats.echecs.push({ id: l.id, code: l.code_anonyme, message: "Erreur interne." });
-            }
+    if (erreur) {
+        await connection.rollback();
+        resultats.echecs.push({ id: l.id, code: l.code_anonyme, message: erreur.message });
+        continue;
+    }
+
+    if (paquet.type_saisie === 'liaison') {
+        await connection.query(`
+            INSERT INTO copies_temporaires
+            (source, eleve_id, code_anonyme, matiere_id, type_examen, saisi_par_utilisateur_id, saisi_par_nom, statut_validation)
+            VALUES ('liaison', ?, ?, ?, ?, ?, ?, 'verifie')
+        `, [l.eleve_id, l.code_anonyme, l.matiere_id, l.type_examen, req.user.id, req.user.nom_utilisateur]);
+    } else if (paquet.type_saisie === 'directe') {
+        await connection.query(`
+            INSERT INTO copies_temporaires
+            (source, eleve_id, matiere_id, type_examen, note, details_parcours, parcours_version,
+             saisi_par_utilisateur_id, saisi_par_nom, statut_validation)
+            VALUES ('directe', ?, ?, ?, ?, ?, ?, ?, ?, 'verifie')
+        `, [l.eleve_id, l.matiere_id, l.type_examen, l.note,
+            l.details_parcours ? JSON.stringify(l.details_parcours) : null, l.parcours_version || null,
+            req.user.id, req.user.nom_utilisateur]);
+    } else {
+        await connection.query(`
+            INSERT INTO copies_temporaires
+            (source, code_anonyme, matiere_id, type_examen, note, saisi_par_utilisateur_id, saisi_par_nom, statut_validation)
+            VALUES ('anonyme', ?, ?, ?, ?, ?, ?, 'verifie')
+        `, [l.code_anonyme, l.matiere_id, l.type_examen, l.note, req.user.id, req.user.nom_utilisateur]);
+    }
+    await connection.query("DELETE FROM liste_attente_saisies WHERE id = ?", [l.id]);
+    await connection.commit();
+    resultats.transferes++;
+} catch (e) {
+    await connection.rollback();
+    console.error("Erreur transfert ligne paquet:", e);
+    resultats.echecs.push({ id: l.id, code: l.code_anonyme, message: "Erreur interne." });
+}
         }
 
         // Le paquet n'est clôturé que si tout est passé ; sinon les lignes en échec restent à corriger
@@ -6403,7 +6502,7 @@ app.get('/api/stats/saisie-contexte', authenticateToken, checkRole(ROLES_SAISIE)
     try {
         const { type, promotion, typeExamen, matiereId, population } = req.query;
         const estLiaison = type === 'liaison';
-        const typeSaisie = estLiaison ? 'liaison' : 'note';
+        const typesLA = estLiaison ? ['liaison'] : ['note', 'directe'];
         const uid = req.user.id;
         if (!typeExamen || !matiereId) return res.status(400).json({ message: "Examen et matière requis." });
 
@@ -6466,12 +6565,13 @@ app.get('/api/stats/saisie-contexte', authenticateToken, checkRole(ROLES_SAISIE)
         `, [uid, matiereId, typeExamen, ...t.p]);
 
         // 4. Liste d'attente (paquets en cours)
-        let laSql = ''; const laP = [uid, typeSaisie, matiereId, typeExamen];
+        // Bloc « 4. Liste d'attente »
+        let laSql = ''; const laP = [uid, typesLA, matiereId, typeExamen];
         if (promo) { laSql = ' AND promotion = ?'; laP.push(promo); }
         const [[la]] = await db.query(`
             SELECT COUNT(*) AS total, COALESCE(SUM(utilisateur_id = ?), 0) AS miennes
             FROM liste_attente_saisies
-            WHERE type_saisie = ? AND matiere_id = ? AND type_examen = ?${laSql}
+            WHERE type_saisie IN (?) AND matiere_id = ? AND type_examen = ?${laSql}
         `, laP);
 
         const valides = Number(cop.total), attente = Number(tmp.total), liste = Number(la.total);
@@ -6597,39 +6697,45 @@ if (copie.note === null && cible !== 'liaison') {
 
         // Ajoute une ligne dans la liste d'attente (paquet) de l'opérateur, crée le paquet si besoin
         const versListeAttente = async (type, uid) => {
-            const [[paquet]] = await connection.query(
-                "SELECT * FROM paquets_saisie WHERE utilisateur_id = ? AND type_saisie = ? AND statut = 'en_cours' ORDER BY id DESC LIMIT 1 FOR UPDATE",
-                [uid, type]);
+    const [[paquet]] = await connection.query(
+        "SELECT * FROM paquets_saisie WHERE utilisateur_id = ? AND type_saisie = ? AND statut = 'en_cours' ORDER BY id DESC LIMIT 1 FOR UPDATE",
+        [uid, type]);
 
-            let paquetId;
-            if (!paquet) {
-                const [r] = await connection.query(
-                    "INSERT INTO paquets_saisie (type_saisie, utilisateur_id, promotion, type_examen, matiere_id, total_attendu) VALUES (?, ?, ?, ?, ?, 1)",
-                    [type, uid, promotion, copie.type_examen, copie.matiere_id]);
-                paquetId = r.insertId;
-            } else {
-                const memeContexte = String(paquet.matiere_id) === String(copie.matiere_id)
-                    && paquet.type_examen === copie.type_examen;
-                if (!memeContexte) {
-                    const nom = await nomDe(uid);
-                    return { erreur: `${nom || "L'opérateur"} a un paquet en cours sur une autre matière / un autre examen. Il doit d'abord l'envoyer ou l'annuler.` };
-                }
-                paquetId = paquet.id;
-                await connection.query("UPDATE paquets_saisie SET total_attendu = total_attendu + 1 WHERE id = ?", [paquetId]);
-            }
+    let paquetId;
+    if (!paquet) {
+        const [r] = await connection.query(
+            "INSERT INTO paquets_saisie (type_saisie, utilisateur_id, promotion, type_examen, matiere_id, total_attendu) VALUES (?, ?, ?, ?, ?, 1)",
+            [type, uid, promotion, copie.type_examen, copie.matiere_id]);
+        paquetId = r.insertId;
+    } else {
+        const memeContexte = String(paquet.matiere_id) === String(copie.matiere_id)
+            && paquet.type_examen === copie.type_examen;
+        if (!memeContexte) {
+            const nom = await nomDe(uid);
+            return { erreur: `${nom || "L'opérateur"} a un paquet en cours sur une autre matière / un autre examen. Il doit d'abord l'envoyer ou l'annuler.` };
+        }
+        paquetId = paquet.id;
+        await connection.query("UPDATE paquets_saisie SET total_attendu = total_attendu + 1 WHERE id = ?", [paquetId]);
+    }
 
-            await connection.query(`
-                INSERT INTO liste_attente_saisies
-                (paquet_id, type_saisie, utilisateur_id, promotion, type_examen, matiere_id, code_anonyme, eleve_id, note, renvoi_motif)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `, [paquetId, type, uid, promotion, copie.type_examen, copie.matiere_id,
-                copie.code_anonyme, type === 'liaison' ? copie.eleve_id : null,
-                type === 'note' ? copie.note : null, motifTxt]);
-            return { ok: true };
-        };
+    await connection.query(`
+        INSERT INTO liste_attente_saisies
+        (paquet_id, type_saisie, utilisateur_id, promotion, type_examen, matiere_id, code_anonyme, eleve_id, note,
+         renvoi_motif, details_parcours, parcours_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [paquetId, type, uid, promotion, copie.type_examen, copie.matiere_id,
+        type === 'directe' ? null : copie.code_anonyme,
+        (type === 'liaison' || type === 'directe') ? copie.eleve_id : null,
+        (type === 'note' || type === 'directe') ? copie.note : null,
+        motifTxt,
+        type === 'directe' && copie.details_parcours ? JSON.stringify(copie.details_parcours) : null,
+        type === 'directe' ? (copie.parcours_version || null) : null]);
 
-        const noteSauvee = copie.note;
-        const eleveSauve = copie.eleve_id;
+    return { ok: true };
+};
+
+           const noteSauvee = copie.note;
+           const eleveSauve = copie.eleve_id;
 
         // 1) Retirer de la table validée (avant les contrôles)
         if (veutNote) {

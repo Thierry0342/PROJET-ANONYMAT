@@ -10,13 +10,15 @@ const MAX_PAQUET = 20;
 
 const messageErreur = (e) => e.response?.data?.message || e.message || 'Erreur';
 
+const libelleType = (type) => (type === 'liaison' ? 'liaison(s)' : 'note(s)');
+
 // ── Démarrage / progression du paquet ────────────────────────────────────────
 export default function PaquetProgress({ type, paquetCtl, contexte, peutDemarrer, onModifie }) {
     const { paquet, loaded, demarrer, transferer, annuler, toutVerifie, nonVerifiees } = paquetCtl;
     const [total, setTotal] = useState('');
     const [erreur, setErreur] = useState('');
     const [busy, setBusy] = useState(false);
-    const libelle = type === 'liaison' ? 'liaison(s)' : 'note(s)';
+    const libelle = libelleType(type);
 
     if (!loaded) return null;
 
@@ -82,7 +84,7 @@ export default function PaquetProgress({ type, paquetCtl, contexte, peutDemarrer
             const res = await transferer();
             if (res.echecs && res.echecs.length > 0) {
                 setErreur(`${res.transferes} envoyée(s), ${res.echecs.length} en échec (restées dans la liste) : ` +
-                    res.echecs.map(x => `${x.code} → ${x.message}`).join(' | '));
+                    res.echecs.map(x => `${x.code ? x.code + ' → ' : ''}${x.message}`).join(' | '));
             }
             onModifie && onModifie();
         } catch (e) { setErreur(messageErreur(e)); }
@@ -138,6 +140,7 @@ export default function PaquetProgress({ type, paquetCtl, contexte, peutDemarrer
 }
 
 // ── Liste d'attente : bouton flottant + vérification une par une ─────────────
+// type : 'note' (code + note) | 'liaison' (code + élève) | 'directe' (élève + note, sans code)
 export function PaquetListe({ type, paquetCtl, onModifie }) {
     const {
         paquet, modifierLigne, supprimerLigne, verifies, marquerVerifie,
@@ -155,6 +158,13 @@ export function PaquetListe({ type, paquetCtl, onModifie }) {
     const i = Math.min(index, Math.max(0, lignes.length - 1));
     const l = lignes[i];
     const estVerifiee = !!l && verifies.includes(l.id);
+
+    // Affichages selon le type
+    const afficheCode = type !== 'directe';
+    const afficheEleve = type !== 'note';
+    const afficheNote = type !== 'liaison';
+    // Une note issue du parcours chronométré ne se modifie pas à la main
+    const peutModifier = !!l && (type === 'note' || (type === 'directe' && !l.details_parcours));
 
     const ouvrir = () => {
         const premiere = lignes.findIndex(x => !verifies.includes(x.id));
@@ -202,7 +212,7 @@ export function PaquetListe({ type, paquetCtl, onModifie }) {
     };
 
     const libelleValider = estVerifiee
-        ? 'Déjà validée'
+        ? (toutVerifie ? 'Déjà validée' : 'Suivant')
         : attenteVerif
             ? 'Patientez 2 s...'
             : (nonVerifiees > 1 ? 'Valider et suivant' : 'Valider');
@@ -251,26 +261,14 @@ export function PaquetListe({ type, paquetCtl, onModifie }) {
                                     {i === 0 && <span className="paquet-review-tag">Dernière saisie</span>}
                                     {estVerifiee && <span className="paquet-review-tag ok"><FaCheck /> Vérifiée</span>}
 
-                                    <div className="paquet-review-row">
-                                        <label>Code</label>
-                                        <strong className="paquet-review-big">{l.code_anonyme}</strong>
-                                    </div>
-
-                                    {type === 'note' ? (
+                                    {afficheCode && (
                                         <div className="paquet-review-row">
-                                            <label>Note</label>
-                                            {editing ? (
-                                                <input
-                                                    type="number" step="0.25" min="0" max="20" autoFocus
-                                                    value={editNote}
-                                                    onChange={e => setEditNote(e.target.value)}
-                                                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); sauver(); } }}
-                                                />
-                                            ) : (
-                                                <strong className="paquet-review-big">{parseFloat(l.note).toFixed(2)} / 20</strong>
-                                            )}
+                                            <label>Code</label>
+                                            <strong className="paquet-review-big">{l.code_anonyme}</strong>
                                         </div>
-                                    ) : (
+                                    )}
+
+                                    {afficheEleve && (
                                         <div className="paquet-review-row">
                                             <label>Élève</label>
                                             <strong className="paquet-review-name">
@@ -280,11 +278,32 @@ export function PaquetListe({ type, paquetCtl, onModifie }) {
                                         </div>
                                     )}
 
+                                    {afficheNote && (
+                                        <div className="paquet-review-row">
+                                            <label>Note</label>
+                                            {editing ? (
+                                                <input
+                                                    type="number" step={type === 'directe' ? '0.01' : '0.25'}
+                                                    min="0" max="20" autoFocus
+                                                    value={editNote}
+                                                    onChange={e => setEditNote(e.target.value)}
+                                                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); sauver(); } }}
+                                                />
+                                            ) : (
+                                                <strong className="paquet-review-big">
+                                                    {parseFloat(l.note).toFixed(2)} / 20
+                                                    {l.details_parcours && <small> (parcours chronométré)</small>}
+                                                </strong>
+                                            )}
+                                        </div>
+                                    )}
+
                                     <div className="paquet-review-row">
                                         <label>Heure</label>
                                         <span>{new Date(l.date_saisie).toLocaleTimeString()}</span>
                                     </div>
                                 </div>
+
                                 {l.renvoi_motif && (
                                     <div className="message warning">
                                         <span><strong>À revérifier :</strong> {l.renvoi_motif}</span>
@@ -305,7 +324,7 @@ export function PaquetListe({ type, paquetCtl, onModifie }) {
                                                 disabled={attenteVerif || (estVerifiee && toutVerifie)}>
                                                 <FaCheck /> {libelleValider}
                                             </button>
-                                            {type === 'note' && (
+                                            {peutModifier && (
                                                 <button type="button" className="btn btn-secondary"
                                                     onClick={() => { setEditing(true); setEditNote(l.note); }}>
                                                     <FaPencilAlt /> Modifier
