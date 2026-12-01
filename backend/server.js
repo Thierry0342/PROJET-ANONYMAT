@@ -375,7 +375,24 @@ try {
 }
 };
     
-runMigrations();
+const creerIndex = async () => {
+    const index = [
+        ['copies', 'idx_copies_eleve', 'eleve_id, matiere_id, type_examen'],
+        ['copies', 'idx_copies_matiere', 'matiere_id, type_examen, eleve_id'],
+        ['eleves', 'idx_eleves_groupe', 'promotion, escadron, peloton'],
+        ['historique_modifications_notes', 'idx_histo_copie', 'copie_id']
+    ];
+    for (const [table, nom, colonnes] of index) {
+        try {
+            await db.query(`CREATE INDEX ${nom} ON ${table} (${colonnes})`);
+            console.log(`✅ Index créé : ${nom}`);
+        } catch (err) {
+            if (err.code !== 'ER_DUP_KEYNAME') console.error(`❌ Index ${nom}:`, err.message);
+        }
+    }
+};
+
+runMigrations().then(creerIndex);
 
 const logActivity = async (userId, userName, actionType, description) => {
     try {
@@ -1520,26 +1537,68 @@ app.get(apiPaths.matieres.elevesRestants, authenticateToken, checkRole(['admin',
 // backend/server.js
 app.get(apiPaths.resultats.base, authenticateToken, checkRole(['admin', 'controleur']), async (req, res) => {
     try {
-        const query = `
-            SELECT
-                c.id AS copie_id, e.prenom, e.nom, e.numero_incorporation, e.escadron, e.peloton,
-                e.promotion,
-                m.nom_matiere, m.id as matiere_id, c.note, c.type_examen, c.code_anonyme,
-                c.details_parcours, c.parcours_version,
-                u_note.nom_utilisateur AS operateur_note, u_code.nom_utilisateur AS operateur_code,
-                (SELECT COUNT(*) FROM historique_modifications_notes h WHERE h.copie_id = c.id) AS modifications_count
+        const { promotion, matiereId, typeExamen, escadron, peloton, search, page, limit } = req.query;
+
+        const conditions = ['c.note IS NOT NULL'];
+        const params = [];
+        const filtrer = (valeur, condition) => {
+            if (valeur && valeur !== 'all') {
+                conditions.push(condition);
+                params.push(valeur);
+            }
+        };
+
+        filtrer(promotion, 'e.promotion = ?');
+        filtrer(matiereId, 'c.matiere_id = ?');
+        filtrer(typeExamen, 'c.type_examen = ?');
+        filtrer(escadron, 'e.escadron = ?');
+        filtrer(peloton, 'e.peloton = ?');
+
+        if (search && search.trim()) {
+            const like = `%${search.trim()}%`;
+            conditions.push(`(e.numero_incorporation LIKE ?
+                OR CONCAT_WS(' ', e.nom, e.prenom) LIKE ?
+                OR CONCAT_WS(' ', e.prenom, e.nom) LIKE ?)`);
+            params.push(like, like, like);
+        }
+
+        const from = `
             FROM copies c
             JOIN eleves e ON c.eleve_id = e.id
             JOIN matieres m ON c.matiere_id = m.id
-            LEFT JOIN utilisateurs u_note ON c.note_saisie_par_utilisateur_id = u_note.id
-            LEFT JOIN utilisateurs u_code ON c.cree_par_utilisateur_id = u_code.id
-            WHERE c.note IS NOT NULL
-            ORDER BY m.nom_matiere, e.escadron, e.peloton, CAST(e.numero_incorporation AS UNSIGNED) ASC;
+            WHERE ${conditions.join(' AND ')}
         `;
-        const [rows] = await db.query(query);
-        res.json(rows);
+
+        // details_parcours n'est pas envoyé ici : seulement un indicateur 0/1
+        const select = `
+            SELECT
+                c.id AS copie_id, e.prenom, e.nom, e.numero_incorporation, e.escadron, e.peloton,
+                e.promotion, m.nom_matiere, m.id AS matiere_id, c.note, c.type_examen, c.code_anonyme,
+                c.parcours_version,
+                COALESCE(JSON_TYPE(c.details_parcours) <> 'NULL', 0) AS a_details_parcours
+            ${from}
+            ORDER BY m.nom_matiere, e.escadron, e.peloton, CAST(e.numero_incorporation AS UNSIGNED), c.id
+        `;
+
+        // Sans paramètre "page" : ancien format (tableau), pour les autres écrans éventuels
+        if (!page) {
+            const [rows] = await db.query(select, params);
+            return res.json(rows);
+        }
+
+        const pageNum = Math.max(1, parseInt(page, 10) || 1);
+        const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
+        const offset = (pageNum - 1) * limitNum;
+
+        const [[[{ total }]], [rows]] = await Promise.all([
+            db.query(`SELECT COUNT(*) AS total ${from}`, params),
+            db.query(`${select} LIMIT ? OFFSET ?`, [...params, limitNum, offset])
+        ]);
+
+        res.json({ data: rows, total, totalPages: Math.ceil(total / limitNum) });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        console.error("Erreur GET /api/resultats:", err);
+        res.status(500).json({ error: "Erreur lors de la récupération des résultats." });
     }
 });
 

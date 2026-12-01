@@ -309,7 +309,6 @@ function Resultats() {
         }, 400);
         return () => clearTimeout(t);
     }, [searchTerm]);
-
     // ── 5. Chargement d'UNE page de résultats ─────────────────────────────────
     useEffect(() => {
         if (!initialise) return;
@@ -326,14 +325,15 @@ function Resultats() {
 
         axios.get('/api/resultats', { ...authConfig(), params })
             .then(res => {
-                if (myId !== requestIdRef.current) return; // réponse périmée, on ignore
-                setResultats(res.data.data);
-                setTotalResultats(res.data.total);
-                setTotalPages(res.data.totalPages);
-                // Si on a supprimé la dernière ligne d'une page, on recule
-                if (res.data.totalPages > 0 && currentPage > res.data.totalPages) {
-                    setCurrentPage(res.data.totalPages);
+                if (myId !== requestIdRef.current) return; // réponse périmée
+                const { data, total, totalPages: pages } = res.data || {};
+                if (!Array.isArray(data)) {
+                    throw new Error("Format de réponse invalide : le backend n'est pas à jour.");
                 }
+                setResultats(data);
+                setTotalResultats(total || 0);
+                setTotalPages(pages || 0);
+                if (pages > 0 && currentPage > pages) setCurrentPage(pages);
             })
             .catch(err => {
                 if (myId !== requestIdRef.current) return;
@@ -347,7 +347,6 @@ function Resultats() {
             });
     }, [initialise, currentPage, selectedPromotion, selectedMatiere, selectedTypeExamen,
         selectedEscadron, selectedPeloton, debouncedSearch, refreshKey]);
-
     // ── Fermeture des menus au clic extérieur ─────────────────────────────────
     useEffect(() => {
         const handleClickOutside = (event) => {
