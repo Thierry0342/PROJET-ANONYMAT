@@ -1554,12 +1554,13 @@ app.get(apiPaths.resultats.base, authenticateToken, checkRole(['admin', 'control
         filtrer(escadron, 'e.escadron = ?');
         filtrer(peloton, 'e.peloton = ?');
 
-        if (search && search.trim()) {
+                if (search && search.trim()) {
             const like = `%${search.trim()}%`;
             conditions.push(`(e.numero_incorporation LIKE ?
+                OR c.code_anonyme LIKE ?
                 OR CONCAT_WS(' ', e.nom, e.prenom) LIKE ?
                 OR CONCAT_WS(' ', e.prenom, e.nom) LIKE ?)`);
-            params.push(like, like, like);
+            params.push(like, like, like, like);
         }
 
         const from = `

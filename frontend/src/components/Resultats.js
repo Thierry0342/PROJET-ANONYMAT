@@ -113,6 +113,9 @@ const ModificationModal = ({ resultat, onClose, onSave }) => {
                 </div>
                 <div className="modal-body">
                     <div className="form-group"><label>Élève</label><input type="text" value={`${resultat.prenom} ${resultat.nom}`} disabled /></div>
+                    {resultat.code_anonyme && (
+                        <div className="form-group"><label>Code</label><input type="text" value={resultat.code_anonyme} disabled /></div>
+                    )}
                     <div className="form-group"><label>Nouvelle Note</label><input type="number" min="0" max="20" step="0.25" value={nouvelleNote} onChange={e => setNouvelleNote(e.target.value)} /></div>
                     <div className="form-group"><label>Raison</label><textarea rows="3" value={raison} onChange={e => setRaison(e.target.value)}></textarea></div>
                 </div>
@@ -309,6 +312,7 @@ function Resultats() {
         }, 400);
         return () => clearTimeout(t);
     }, [searchTerm]);
+
     // ── 5. Chargement d'UNE page de résultats ─────────────────────────────────
     useEffect(() => {
         if (!initialise) return;
@@ -347,6 +351,7 @@ function Resultats() {
             });
     }, [initialise, currentPage, selectedPromotion, selectedMatiere, selectedTypeExamen,
         selectedEscadron, selectedPeloton, debouncedSearch, refreshKey]);
+
     // ── Fermeture des menus au clic extérieur ─────────────────────────────────
     useEffect(() => {
         const handleClickOutside = (event) => {
@@ -476,19 +481,36 @@ function Resultats() {
     };
 
     // Suggestions : construites à partir de la page déjà chargée (aucune requête en plus)
+    // Cherche par nom, N° d'incorporation ou code anonyme.
     const suggestions = (() => {
-        if (!searchTerm) return [];
-        const low = searchTerm.toLowerCase();
+        const terme = searchTerm.trim();
+        if (!terme) return [];
+        const low = terme.toLowerCase();
         const seen = new Set();
-        return resultats.filter(r => {
-            const fullName = `${r.prenom} ${r.nom}`.toLowerCase();
+        const liste = [];
+
+        for (const r of resultats) {
+            const fullName = `${r.prenom || ''} ${r.nom || ''}`.trim();
             const inc = r.numero_incorporation?.toString() || '';
-            if ((fullName.includes(low) || inc.includes(low)) && !seen.has(fullName)) {
-                seen.add(fullName);
-                return true;
-            }
-            return false;
-        }).slice(0, 5);
+            const code = r.code_anonyme ? String(r.code_anonyme) : '';
+
+            const matchCode = code && code.toLowerCase().includes(low);
+            const matchEleve = fullName.toLowerCase().includes(low) || inc.toLowerCase().includes(low);
+            if (!matchCode && !matchEleve) continue;
+
+            // Une suggestion par code, ou par élève si la recherche porte sur le nom / N°
+            const cle = matchCode ? `code:${code}` : `eleve:${fullName.toLowerCase()}`;
+            if (seen.has(cle)) continue;
+            seen.add(cle);
+
+            liste.push({
+                ...r,
+                _parCode: matchCode,
+                _valeur: matchCode ? code : fullName
+            });
+            if (liste.length >= 5) break;
+        }
+        return liste;
     })();
 
     // Premier chargement seulement (promotions + matières : très rapide)
@@ -691,7 +713,7 @@ function Resultats() {
                         <input
                             type="text"
                             className="search-input"
-                            placeholder="Rechercher un élève ou N° Incorporation..."
+                            placeholder="Rechercher un élève, N° Incorporation ou code..."
                             value={searchTerm}
                             onChange={e => { setSearchTerm(e.target.value); setShowSuggestions(true); }}
                             onFocus={() => setShowSuggestions(true)}
@@ -701,11 +723,21 @@ function Resultats() {
                         <div className="suggestions-list">
                             {suggestions.map((s, idx) => (
                                 <div
-                                    key={idx}
+                                    key={`${s.copie_id}-${idx}`}
                                     className="suggestion-item"
-                                    onClick={() => { setSearchTerm(`${s.prenom} ${s.nom}`); setShowSuggestions(false); }}
+                                    onClick={() => { setSearchTerm(s._valeur); setShowSuggestions(false); }}
                                 >
-                                    <strong>{s.prenom} {s.nom}</strong> <span>(N° {s.numero_incorporation})</span>
+                                    {s._parCode ? (
+                                        <>
+                                            <strong>{s.code_anonyme}</strong>{' '}
+                                            <span>— {s.prenom} {s.nom} (N° {s.numero_incorporation})</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <strong>{s.prenom} {s.nom}</strong>{' '}
+                                            <span>(N° {s.numero_incorporation})</span>
+                                        </>
+                                    )}
                                 </div>
                             ))}
                         </div>
@@ -732,6 +764,7 @@ function Resultats() {
                                 <th>N° Inc.</th>
                                 <th>Matière</th>
                                 <th>Type</th>
+                                <th>Code</th>
                                 <th>Note</th>
                                 <th>Actions</th>
                             </tr>
@@ -744,6 +777,7 @@ function Resultats() {
                                     <td>{r.numero_incorporation}</td>
                                     <td>{r.nom_matiere}</td>
                                     <td><span className="type-badge">{r.type_examen}</span></td>
+                                    <td>{r.code_anonyme ? <strong>{r.code_anonyme}</strong> : '—'}</td>
                                     <td>
                                         <span className={`note-pill ${parseFloat(r.note) >= 10 ? 'success' : 'danger'}`}>
                                             {!isNaN(parseFloat(r.note)) ? parseFloat(r.note).toFixed(2) : r.note}
@@ -767,7 +801,7 @@ function Resultats() {
                                 </tr>
                             )) : (
                                 <tr>
-                                    <td colSpan="7" className="empty-state">
+                                    <td colSpan="8" className="empty-state">
                                         {loadingTable ? 'Chargement...' : 'Aucun résultat trouvé.'}
                                     </td>
                                 </tr>
