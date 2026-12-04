@@ -22,23 +22,7 @@ const IconCalculator = () => <svg xmlns="http://www.w3.org/2000/svg" width="18" 
 // ✅ Exclusion ponctuelle — ne pas afficher l'historique pour cet élève précis
 //    (Promo 80E, N° Inc. 40F), uniquement pour la matière "Télécom".
 const isHistoriqueMasque = (r) => {
-    const nom = (r.nom || '').trim().toUpperCase();
-    const prenom = (r.prenom || '').trim().toUpperCase();
-    const promotion = String(r.promotion || '').trim().toUpperCase();
-    const inc = String(r.numero_incorporation || '').replace(/\s+/g, '').toUpperCase();
-    const matiere = (r.nom_matiere || '')
-        .trim()
-        .toUpperCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
 
-    return (
-        nom === 'LALAOMANARIVO' &&
-        prenom === 'VERONIQUE' &&
-        promotion === '80E' &&
-        inc === '40F' &&
-        matiere === 'TELECOM'
-    );
 };
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } });
@@ -46,20 +30,18 @@ const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.get
 const HistoryModal = ({ resultat, onClose }) => {
     const [history, setHistory] = useState([]);
     const [loading, setLoading] = useState(true);
-    const masque = isHistoriqueMasque(resultat);
 
     useEffect(() => {
-        if (masque) { setLoading(false); return; }
         if (resultat?.copie_id) {
             axios.get(`/api/resultats/${resultat.copie_id}/historique`, authConfig())
                 .then(response => setHistory(response.data))
                 .catch(() => setHistory([]))
                 .finally(() => setLoading(false));
         }
-    }, [resultat, masque]);
+    }, [resultat]);
 
     let dernierHistorique = null;
-    if (!masque && history && history.length > 0) {
+    if (history && history.length > 0) {
         dernierHistorique = [...history].sort(
             (a, b) => new Date(b.date_modification) - new Date(a.date_modification)
         )[0];
