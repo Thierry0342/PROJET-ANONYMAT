@@ -108,7 +108,7 @@ if (['controleur', 'operateur_note', 'operateur_code'].includes(user.role)) {
                 { label: "Importer Élèves", to: "/importer-eleves", icon: <FiUserPlus /> },
                 { label: "Importer Matricules (MLE)", to: "/importer-matricules", icon: <FiHash /> },
                 { label: "Importer Codes", to: "/importer-codes", icon: <FiKey /> },
-               // { label: "Générer Codes", to: "/generer-codes-matiere", icon: <FiPrinter /> },
+                { label: "Générer Codes", to: "/generer-codes-matiere", icon: <FiPrinter /> },
             ]
         });
     }
