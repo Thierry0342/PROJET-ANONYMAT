@@ -6,7 +6,7 @@ import {
 import './PaquetPanel.css';
 
 // Taille maximale d'un paquet (doit rester identique à MAX_PAQUET dans usePaquet.js)
-const MAX_PAQUET = 20;
+const MAX_PAQUET = 51;
 
 const messageErreur = (e) => e.response?.data?.message || e.message || 'Erreur';
 
