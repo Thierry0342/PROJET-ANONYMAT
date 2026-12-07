@@ -6864,6 +6864,64 @@ if (copie.note === null && cible !== 'liaison') {
         connection.release();
     }
 });
+// pour la matière + l'examen choisis : libre | liste | attente | valide | absent
+app.get('/api/saisie-directe/eleves-groupe', authenticateToken, checkRole(['admin', 'operateur_note', 'controleur']), async (req, res) => {
+    try {
+        const { matiereId, typeExamen, escadron, peloton, promotion, population } = req.query;
+        if (!matiereId || !typeExamen || !escadron || !peloton) {
+            return res.status(400).json({ message: "Matière, examen, escadron et peloton sont requis." });
+        }
+
+        let conditions = " WHERE e.escadron = ? AND e.peloton = ?";
+        const condParams = [escadron, peloton];
+
+        if (promotion && promotion !== 'all' && promotion !== 'Toutes' && promotion !== 'undefined') {
+            conditions += " AND e.promotion = ?";
+            condParams.push(promotion);
+        }
+        if (population === 'actif') {
+            conditions += " AND (e.statut = 'actif' OR e.statut IS NULL OR e.statut = 'approuve')";
+        } else if (population === 'conseil') {
+            conditions += " AND e.statut IN ('redoublant', 'ajourne_3m', 'ajourne_6m')";
+        }
+
+        const sql = `
+            SELECT e.id, e.nom, e.prenom, e.numero_incorporation, e.sexe, e.escadron, e.peloton, e.statut,
+                CASE
+                    WHEN EXISTS (SELECT 1 FROM absences a
+                                 WHERE a.eleve_id = e.id AND a.matiere_id = ?) THEN 'absent'
+                    WHEN EXISTS (SELECT 1 FROM copies c
+                                 WHERE c.eleve_id = e.id AND c.matiere_id = ? AND c.type_examen = ?
+                                   AND (c.note IS NOT NULL OR c.code_anonyme IS NOT NULL)) THEN 'valide'
+                    WHEN EXISTS (SELECT 1 FROM copies_temporaires ct
+                                 WHERE ct.eleve_id = e.id AND ct.matiere_id = ? AND ct.type_examen = ?
+                                   AND ct.est_absence = 0 AND ct.source IN ('directe','liaison')) THEN 'attente'
+                    WHEN EXISTS (SELECT 1 FROM liste_attente_saisies la
+                                 WHERE la.eleve_id = e.id AND la.matiere_id = ? AND la.type_examen = ?
+                                   AND la.type_saisie IN ('directe','liaison')) THEN 'liste'
+                    ELSE 'libre'
+                END AS etat
+            FROM eleves e
+            ${conditions}
+            ORDER BY (e.sexe = 'feminin') DESC, CAST(e.numero_incorporation AS UNSIGNED) ASC, e.nom ASC
+        `;
+        const params = [
+            matiereId,                  // absent
+            matiereId, typeExamen,      // valide
+            matiereId, typeExamen,      // attente
+            matiereId, typeExamen,      // liste
+            ...condParams
+        ];
+
+        const [rows] = await db.query(sql, params);
+        res.json(rows);
+    } catch (err) {
+        console.error("Erreur GET /api/saisie-directe/eleves-groupe:", err);
+        res.status(500).json({ message: "Erreur lors de la récupération des élèves du groupe." });
+    }
+});
+
+
 const HOST = '0.0.0.0';
 app.listen(port, HOST, () => {
     console.log(`Serveur backend démarré sur le port ${port} et accessible sur le réseau.`);
