@@ -108,7 +108,7 @@ if (['controleur', 'operateur_note', 'operateur_code'].includes(user.role)) {
                 { label: "Importer Élèves", to: "/importer-eleves", icon: <FiUserPlus /> },
                 { label: "Importer Matricules (MLE)", to: "/importer-matricules", icon: <FiHash /> },
                 { label: "Importer Codes", to: "/importer-codes", icon: <FiKey /> },
-                { label: "Générer Codes", to: "/generer-codes-matiere", icon: <FiPrinter /> },
+               // { label: "Générer Codes", to: "/generer-codes-matiere", icon: <FiPrinter /> },
             ]
         });
     }
@@ -187,7 +187,7 @@ const AppContent = () => {
                             <Route path="/importer-matricules" element={(user.role === 'admin' || user.role === 'controleur') ? <ImporterMatricules /> : <Navigate to="/" />} />
                             <Route path="/importer-notes" element={(user.role === 'admin' || user.role === 'operateur_note' || user.role === 'controleur') ? <ImporterNotes /> : <Navigate to="/" />} />
                             <Route path="/importer-codes" element={(user.role === 'admin' || user.role === 'controleur') ? <ImporterCodes /> : <Navigate to="/" />} />
-                            <Route path="/generer-codes-matiere" element={(user.role === 'admin' || user.role === 'controleur') ? <CreerCodesMatiere /> : <Navigate to="/" />} />
+                            <Route path="/generer-codes-matiere" element={( user.role === 'controleur') ? <CreerCodesMatiere /> : <Navigate to="/" />} />
                             <Route path="/copies-notees" element={(user.role === 'admin' || user.role === 'controleur') ? <CopiesNotees /> : <Navigate to="/" />} />
                             <Route path="/1" element={user.role === 'admin' ? <Inc1 /> : <Navigate to="/" />} />
                             <Route path="/liste-eleves" element={user.role === 'controleur' ? <ListeEleves /> : <Navigate to="/" />} />
