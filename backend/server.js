@@ -6287,7 +6287,7 @@ app.post('/api/paquets', authenticateToken, checkRole(ROLES_SAISIE), async (req,
         const type = ['liaison', 'directe'].includes(type_saisie) ? type_saisie : 'note';
         if (!peutSaisir(req.user, type)) return res.status(403).json({ message: "Permissions insuffisantes." });
 
-       const MAX_PAQUET = 20;
+       const MAX_PAQUET = 51;
 
         const totalNum = parseInt(total, 10);
         if (!type_examen || !matiere_id || isNaN(totalNum) || totalNum < 1 || totalNum > MAX_PAQUET) {
