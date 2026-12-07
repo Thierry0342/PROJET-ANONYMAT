@@ -15,6 +15,14 @@ import './NoterCopie.css';
 const API_BASE_URL = process.env.REACT_APP_API_URL || '';
 const STATS_VIDES = { participants: 0, deja: 0, manquantes: 0, mesSaisies: 0 };
 
+// Libellés des états d'un élève dans la grille de saisie par escadron / peloton
+const ETATS_LIGNE = {
+    valide: 'Déjà noté',
+    attente: 'En validation',
+    liste: "Dans la liste d'attente",
+    absent: 'Absent',
+};
+
 // ─── Configuration "Parcours chronométré" (type EG 101 / FETTA) ───────────────
 // Temps total = somme des (Arrivée - Départ) des épreuves du circuit
 // Note = RECHERCHEV(temps_total, Barème!A:B, 2, VRAI) -> recherche approximative.
@@ -668,7 +676,18 @@ const SaisieDirecte = () => {
     const [loadingExam, setLoadingExam] = useState(false);
     const [loadingMat, setLoadingMat] = useState(false);
 
-    // Recherche élève + note
+    // Saisie par escadron / peloton (matières normales)
+    const [escadrons, setEscadrons] = useState([]);
+    const [pelotons, setPelotons] = useState([]);
+    const [selectedEscadron, setSelectedEscadron] = useState('');
+    const [selectedPeloton, setSelectedPeloton] = useState('');
+    const [groupe, setGroupe] = useState([]);
+    const [loadingGroupe, setLoadingGroupe] = useState(false);
+    const [notesGroupe, setNotesGroupe] = useState({});
+    const [erreursLignes, setErreursLignes] = useState({});
+    const [ajoutEnCours, setAjoutEnCours] = useState(false);
+
+    // Recherche élève + note (conservée pour les matières "Parcours chronométré")
     const [rechercheEleve, setRechercheEleve] = useState('');
     const [elevesTrouves, setElevesTrouves] = useState([]);
     const [selectedEleve, setSelectedEleve] = useState(null);
@@ -689,6 +708,7 @@ const SaisieDirecte = () => {
 
     const noteInputRef = useRef(null);
     const rechercheEleveInputRef = useRef(null);
+    const noteRowRefs = useRef({});
 
     // ── Paquet / liste d'attente ─────────────────────────────────────────────
     const paquetCtl = usePaquet('directe');
@@ -837,7 +857,88 @@ const SaisieDirecte = () => {
         if (String(selectedMatiereId) !== String(p.matiere_id)) setSelectedMatiereId(String(p.matiere_id));
     }, [paquetCtl.paquet, assignment, matieres, selectedPromotion, selectedExamen, selectedMatiereId]);
 
-    // ── Recherche élève ───────────────────────────────────────────────────────
+    // ── Escadrons / pelotons (saisie par groupe) ──────────────────────────────
+    const promoFiltre = promotionCtx && promotionCtx !== 'Toutes' ? promotionCtx : '';
+
+    useEffect(() => {
+        setSelectedEscadron('');
+        setSelectedPeloton('');
+        setPelotons([]);
+        axios.get(`${API_BASE_URL}/api/escadrons`, {
+            ...getAuthHeaders(),
+            params: promoFiltre ? { promotion: promoFiltre } : {}
+        })
+            .then(res => setEscadrons(res.data || []))
+            .catch(() => setEscadrons([]));
+    }, [promoFiltre, getAuthHeaders]);
+
+    useEffect(() => {
+        setSelectedPeloton('');
+        if (!selectedEscadron) { setPelotons([]); return; }
+        axios.get(`${API_BASE_URL}/api/pelotons/${encodeURIComponent(selectedEscadron)}`, {
+            ...getAuthHeaders(),
+            params: promoFiltre ? { promotion: promoFiltre } : {}
+        })
+            .then(res => setPelotons(res.data || []))
+            .catch(() => setPelotons([]));
+    }, [selectedEscadron, promoFiltre, getAuthHeaders]);
+
+    // ── Élèves du groupe, dans l'ordre de la fiche de recueil ─────────────────
+    const fetchGroupe = useCallback(async () => {
+        if (!selectedMatiereId || !selectedExamen || !selectedEscadron || !selectedPeloton) {
+            setGroupe([]);
+            return;
+        }
+        setLoadingGroupe(true);
+        try {
+            const res = await axios.get(`${API_BASE_URL}/api/saisie-directe/eleves-groupe`, {
+                ...getAuthHeaders(),
+                params: {
+                    matiereId: selectedMatiereId,
+                    typeExamen: selectedExamen,
+                    escadron: selectedEscadron,
+                    peloton: selectedPeloton,
+                    promotion: promoFiltre,
+                    population: ['actif', 'conseil'].includes(populationCtx) ? populationCtx : ''
+                }
+            });
+            setGroupe(res.data || []);
+        } catch (error) {
+            console.error(error);
+            setGroupe([]);
+        } finally {
+            setLoadingGroupe(false);
+        }
+    }, [selectedMatiereId, selectedExamen, selectedEscadron, selectedPeloton, promoFiltre, populationCtx, getAuthHeaders]);
+
+    // Changement de groupe / matière : on repart d'une grille propre
+    useEffect(() => {
+        setNotesGroupe({});
+        setErreursLignes({});
+        fetchGroupe();
+    }, [fetchGroupe]);
+
+    // Après envoi du paquet, retrait d'une ligne… : on rafraîchit compteurs + grille
+    const rafraichir = useCallback(() => {
+        fetchStats();
+        fetchGroupe();
+    }, [fetchStats, fetchGroupe]);
+
+    // Curseur sur la première ligne libre dès que la grille est prête
+    useEffect(() => {
+        if (isMatiereParcours || !paquetPret || groupe.length === 0) return;
+        const premier = groupe.find(e => e.etat === 'libre');
+        if (premier) setTimeout(() => noteRowRefs.current[premier.id]?.focus(), 50);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [groupe.length, selectedEscadron, selectedPeloton, paquetPret, isMatiereParcours]);
+
+    const nbLibres = useMemo(() => groupe.filter(e => e.etat === 'libre').length, [groupe]);
+    const nbARemplir = useMemo(
+        () => groupe.filter(e => e.etat === 'libre' && String(notesGroupe[e.id] ?? '').trim() !== '').length,
+        [groupe, notesGroupe]
+    );
+
+    // ── Recherche élève (mode parcours chronométré uniquement) ────────────────
     const formatNomEleve = useCallback((eleve) => {
         if (!eleve) return '';
         return `${eleve.numero_incorporation || 'N/A'}-${eleve.nom ? eleve.nom.toUpperCase() : ''} ${eleve.prenom || ''} (${eleve.escadron || '?'}/${eleve.peloton || '?'})`;
@@ -877,6 +978,8 @@ const SaisieDirecte = () => {
         setSelectedEleve(null);
         setRechercheEleve('');
         setElevesTrouves([]);
+        setNotesGroupe({});
+        setErreursLignes({});
         setParcoursResetSignal(s => s + 1);
     }, []);
 
@@ -886,7 +989,109 @@ const SaisieDirecte = () => {
         setMessage('');
     };
 
-    // ── Ajout à la liste d'attente du paquet ─────────────────────────────────
+    // ── Palier de félicitations (tous les 100 notes) ─────────────────────────
+    const verifierPalier = async (avant) => {
+        const apres = await fetchStats();
+        if (apres && Math.floor(apres.mesSaisies / 100) > Math.floor(avant / 100)) {
+            setMilestoneCount(Math.floor(apres.mesSaisies / 100) * 100);
+            setIsMilestoneModalOpen(true);
+        }
+    };
+
+    // ── Saisie par escadron / peloton ────────────────────────────────────────
+    const changerNoteLigne = (eleveId, valeur) => {
+        // On accepte seulement chiffres, virgule et point
+        if (!/^[0-9]{0,2}([.,][0-9]{0,2})?$/.test(valeur)) return;
+        setNotesGroupe(prev => ({ ...prev, [eleveId]: valeur }));
+        if (erreursLignes[eleveId]) {
+            setErreursLignes(prev => { const n = { ...prev }; delete n[eleveId]; return n; });
+        }
+    };
+
+    const focusLigneSuivante = (eleveId) => {
+        const index = groupe.findIndex(e => e.id === eleveId);
+        const suivant = groupe.slice(index + 1).find(e => e.etat === 'libre');
+        if (suivant) setTimeout(() => noteRowRefs.current[suivant.id]?.focus(), 0);
+    };
+
+    // Envoie UNE note dans la liste d'attente du paquet (mêmes contrôles serveur qu'avant)
+    const ajouterNoteLigne = async (eleve) => {
+        const brut = String(notesGroupe[eleve.id] ?? '').trim().replace(',', '.');
+        if (brut === '') return { ok: false, vide: true };
+
+        const noteNum = Number(brut);
+        if (!Number.isFinite(noteNum) || noteNum < 0 || noteNum > 20) {
+            setErreursLignes(prev => ({ ...prev, [eleve.id]: 'Note invalide (0 à 20).' }));
+            return { ok: false };
+        }
+        try {
+            await paquetCtl.ajouterLigne({ eleve_id: eleve.id, note: noteNum });
+            setGroupe(prev => prev.map(e => (e.id === eleve.id ? { ...e, etat: 'liste' } : e)));
+            setNotesGroupe(prev => { const n = { ...prev }; delete n[eleve.id]; return n; });
+            setErreursLignes(prev => { const n = { ...prev }; delete n[eleve.id]; return n; });
+            return { ok: true };
+        } catch (error) {
+            const msg = error.response?.data?.message || 'Erreur';
+            setErreursLignes(prev => ({ ...prev, [eleve.id]: msg }));
+            return { ok: false, message: msg, complet: /complet/i.test(msg) };
+        }
+    };
+
+    const handleNoteKeyDown = async (e, eleve) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        if (ajoutEnCours || !paquetPret) return;
+
+        setAjoutEnCours(true);
+        setMessage('');
+        const avant = stats.mesSaisies;
+        const r = await ajouterNoteLigne(eleve);
+        if (r.ok) {
+            await verifierPalier(avant);
+            focusLigneSuivante(eleve.id);
+        } else if (r.vide) {
+            // Case vide + Entrée : on saute l'élève (absent sur la fiche, par exemple)
+            focusLigneSuivante(eleve.id);
+        } else if (r.complet) {
+            setMessage(r.message);
+            setIsError(true);
+        }
+        setAjoutEnCours(false);
+    };
+
+    const ajouterToutesLesNotes = async () => {
+        if (ajoutEnCours || !paquetPret || nbARemplir === 0) return;
+        setAjoutEnCours(true);
+        setMessage('');
+        const avant = stats.mesSaisies;
+        let ajoutees = 0;
+        let echecs = 0;
+
+        for (const eleve of groupe) {
+            if (eleve.etat !== 'libre') continue;
+            if (String(notesGroupe[eleve.id] ?? '').trim() === '') continue;
+            const r = await ajouterNoteLigne(eleve);
+            if (r.ok) {
+                ajoutees++;
+            } else {
+                echecs++;
+                if (r.complet) { setMessage(r.message); setIsError(true); break; }
+            }
+        }
+
+        if (ajoutees > 0 || echecs > 0) {
+            if (!(echecs > 0 && ajoutees === 0 && message)) {
+                setMessage(
+                    `${ajoutees} note(s) ajoutée(s) à votre liste d'attente${echecs > 0 ? ` — ${echecs} ligne(s) en erreur (voir en rouge).` : '.'}`
+                );
+                setIsError(echecs > 0);
+            }
+        }
+        await verifierPalier(avant);
+        setAjoutEnCours(false);
+    };
+
+    // ── Ajout à la liste d'attente du paquet (mode parcours chronométré) ─────
     const handleSubmit = async (e) => {
         e.preventDefault();
         if (!paquetPret || !selectedEleve || note === '') return;
@@ -973,180 +1178,278 @@ const SaisieDirecte = () => {
                 paquetCtl={paquetCtl}
                 contexte={{ promotion: promotionCtx, typeExamen: selectedExamen, matiereId: selectedMatiereId }}
                 peutDemarrer={!!selectedMatiereId && !!selectedExamen && (!!assignment || !!selectedPromotion)}
-                onModifie={fetchStats}
+                onModifie={rafraichir}
             />
 
             <div className="card noter-copie-form">
-                <form onSubmit={handleSubmit}>
-                    <div className="card-header-actions">
-                        <h2>Saisie Directe</h2>
-                        <button type="button"  onClick={() => setIsHistoryModalOpen(true)} className="history-btn" title="Voir toutes les saisies">
-                            <FaHistory />
-                        </button>
-                    </div>
+                <div className="card-header-actions">
+                    <h2>Saisie Directe</h2>
+                    <button type="button" onClick={() => setIsHistoryModalOpen(true)} className="history-btn" title="Voir toutes les saisies">
+                        <FaHistory />
+                    </button>
+                </div>
 
-                    {/* ── Mode opérateur assigné ── */}
-                    {assignment ? (
-                        <div className={`assignment-info-card pop-${assignment.population}`}>
-                            <div className="assignment-header">
-                                <span className="assign-title"><FaLock /> Session de saisie sécurisée</span>
+                {/* ── Mode opérateur assigné ── */}
+                {assignment ? (
+                    <div className={`assignment-info-card pop-${assignment.population}`}>
+                        <div className="assignment-header">
+                            <span className="assign-title"><FaLock /> Session de saisie sécurisée</span>
+                        </div>
+                        <div className="assignment-details-row">
+                            <div className="assign-field"><strong>Matière :</strong> {assignment.matiereNom}</div>
+                            <div className="assign-field"><strong>Examen :</strong> {assignment.examen}</div>
+                            <div className="assign-field"><strong>Promotion :</strong> {assignment.promotion || 'Toutes'}</div>
+                            <div className="assign-field population-highlight">
+                                <strong><FaUsers /> Population :</strong> {getPopulationLabel(assignment.population)}
                             </div>
-                            <div className="assignment-details-row">
-                                <div className="assign-field"><strong>Matière :</strong> {assignment.matiereNom}</div>
-                                <div className="assign-field"><strong>Examen :</strong> {assignment.examen}</div>
-                                <div className="assign-field"><strong>Promotion :</strong> {assignment.promotion || 'Toutes'}</div>
-                                <div className="assign-field population-highlight">
-                                    <strong><FaUsers /> Population :</strong> {getPopulationLabel(assignment.population)}
+                        </div>
+                    </div>
+                ) : (
+                    <div className="free-selectors-box">
+                        <div className="form-group">
+                            <label>Promotion</label>
+                            <select
+                                value={selectedPromotion}
+                                onChange={e => {
+                                    setSelectedPromotion(e.target.value);
+                                    setSelectedExamen('');
+                                    setSelectedMatiereId('');
+                                    resetSaisie();
+                                }}
+                                disabled={!!paquet}
+                            >
+                                <option value="">-- Choisir --</option>
+                                {promotionsList.map(p => <option key={p} value={p}>{p}</option>)}
+                            </select>
+                        </div>
+
+                        <div className="form-group">
+                            <label>Examen</label>
+                            <select
+                                value={selectedExamen}
+                                onChange={e => {
+                                    setSelectedExamen(e.target.value);
+                                    setSelectedMatiereId('');
+                                    resetSaisie();
+                                }}
+                                disabled={!selectedPromotion || loadingExam || !!paquet}
+                                required
+                            >
+                                <option value="">-- Choisir --</option>
+                                {filteredExamens.map(ex => <option key={ex.id} value={ex.nom_modele}>{ex.nom_modele}</option>)}
+                            </select>
+                            {loadingExam && <small className="selector-hint">Chargement...</small>}
+                            {!loadingExam && selectedPromotion && filteredExamens.length === 0 && (
+                                <small className="selector-hint selector-hint--warn">Aucun examen pour cette promotion</small>
+                            )}
+                        </div>
+
+                        <div className="form-group">
+                            <label>Matière</label>
+                            <select
+                                value={selectedMatiereId}
+                                onChange={handleMatiereChange}
+                                disabled={!selectedExamen || loadingMat || !!paquet}
+                                required
+                            >
+                                <option value="">-- Choisir --</option>
+                                {filteredMatieres.map(m => <option key={m.id} value={m.id}>{m.nom_matiere}</option>)}
+                            </select>
+                            {loadingMat && <small className="selector-hint">Chargement...</small>}
+                            {!loadingMat && selectedExamen && filteredMatieres.length === 0 && (
+                                <small className="selector-hint selector-hint--warn">Aucune matière pour cet examen / cette promotion</small>
+                            )}
+                        </div>
+                    </div>
+                )}
+
+                {!paquetPret && (
+                    <div className="paquet-locked-hint">
+                        {!paquet
+                            ? "Démarrez un comptage de paquet pour pouvoir saisir."
+                            : contexteOk
+                                ? "Paquet complet : envoyez-le en validation pour continuer."
+                                : "Votre paquet en cours concerne une autre matière / un autre examen."}
+                    </div>
+                )}
+
+                {/* ══════════ MATIÈRE NORMALE : escadron + peloton, puis notes seulement ══════════ */}
+                {!isMatiereParcours && (
+                    <>
+                        <div className="groupe-selectors">
+                            <div className="form-group">
+                                <label>Escadron</label>
+                                <select
+                                    value={selectedEscadron}
+                                    onChange={e => setSelectedEscadron(e.target.value)}
+                                    disabled={!selectedMatiereId || !selectedExamen}
+                                >
+                                    <option value="">-- Choisir --</option>
+                                    {escadrons.map(esc => <option key={esc} value={esc}>Escadron {esc}</option>)}
+                                </select>
+                            </div>
+                            <div className="form-group">
+                                <label>Peloton</label>
+                                <select
+                                    value={selectedPeloton}
+                                    onChange={e => setSelectedPeloton(e.target.value)}
+                                    disabled={!selectedEscadron}
+                                >
+                                    <option value="">-- Choisir --</option>
+                                    {pelotons.map(p => <option key={p} value={p}>Peloton {p}</option>)}
+                                </select>
+                            </div>
+                        </div>
+
+                        {loadingGroupe && <p className="groupe-info"><FaSpinner className="spinner" /> Chargement des élèves...</p>}
+
+                        {!loadingGroupe && selectedMatiereId && selectedEscadron && selectedPeloton && groupe.length === 0 && (
+                            <p className="groupe-info">Aucun élève trouvé pour ce groupe.</p>
+                        )}
+
+                        {groupe.length > 0 && (
+                            <>
+                                <p className="groupe-info">
+                                    <FaInfoCircle /> Ordre de la fiche de recueil (filles en premier, puis N° d'incorporation croissant).
+                                    Tapez la note puis <strong>Entrée</strong> : elle est ajoutée à la liste d'attente et le curseur passe à l'élève suivant.
+                                    Entrée sur une case vide = on saute l'élève.
+                                    {' '}<strong>{nbLibres}</strong> élève(s) restant à noter dans ce groupe.
+                                </p>
+                                <div className="groupe-table-wrapper">
+                                    <table className="groupe-table">
+                                        <thead>
+                                            <tr>
+                                                <th>N°</th>
+                                                <th>N° Incorp</th>
+                                                <th>Nom et prénom</th>
+                                                <th>Sexe</th>
+                                                <th>Note / 20</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {groupe.map((eleve, index) => {
+                                                const libre = eleve.etat === 'libre';
+                                                const erreurLigne = erreursLignes[eleve.id];
+                                                return (
+                                                    <tr key={eleve.id} className={libre ? '' : `ligne-${eleve.etat}`}>
+                                                        <td>{index + 1}</td>
+                                                        <td>{eleve.numero_incorporation}</td>
+                                                        <td>{eleve.nom} {eleve.prenom}</td>
+                                                        <td>{eleve.sexe === 'feminin' ? 'F' : 'M'}</td>
+                                                        <td>
+                                                            {libre ? (
+                                                                <>
+                                                                    <input
+                                                                        type="text"
+                                                                        inputMode="decimal"
+                                                                        autoComplete="off"
+                                                                        className={`note-cell ${erreurLigne ? 'invalid' : ''}`}
+                                                                        ref={el => { noteRowRefs.current[eleve.id] = el; }}
+                                                                        value={notesGroupe[eleve.id] ?? ''}
+                                                                        onChange={e => changerNoteLigne(eleve.id, e.target.value)}
+                                                                        onKeyDown={e => handleNoteKeyDown(e, eleve)}
+                                                                        disabled={!paquetPret || ajoutEnCours}
+                                                                        placeholder="—"
+                                                                    />
+                                                                    {erreurLigne && <small className="note-cell-erreur">{erreurLigne}</small>}
+                                                                </>
+                                                            ) : (
+                                                                <span className={`badge-etat badge-${eleve.etat}`}>
+                                                                    {eleve.etat === 'absent' ? <FaUserSlash /> : <FaCheckCircle />} {ETATS_LIGNE[eleve.etat]}
+                                                                </span>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
                                 </div>
-                            </div>
-                        </div>
-                    ) : (
-                        <div className="free-selectors-box">
-                            <div className="form-group">
-                                <label>Promotion</label>
-                                <select
-                                    value={selectedPromotion}
-                                    onChange={e => {
-                                        setSelectedPromotion(e.target.value);
-                                        setSelectedExamen('');
-                                        setSelectedMatiereId('');
-                                        resetSaisie();
-                                    }}
-                                    disabled={!!paquet}
+
+                                <button
+                                    type="button"
+                                    className="btn btn-primary btn-block btn-submit-note"
+                                    onClick={ajouterToutesLesNotes}
+                                    disabled={ajoutEnCours || !paquetPret || nbARemplir === 0}
                                 >
-                                    <option value="">-- Choisir --</option>
-                                    {promotionsList.map(p => <option key={p} value={p}>{p}</option>)}
-                                </select>
-                            </div>
+                                    {ajoutEnCours
+                                        ? <><FaSpinner className="spinner" /> Ajout...</>
+                                        : <><FaSave /> Ajouter les {nbARemplir} note(s) saisie(s) à la liste d'attente</>}
+                                </button>
+                            </>
+                        )}
 
-                            <div className="form-group">
-                                <label>Examen</label>
-                                <select
-                                    value={selectedExamen}
-                                    onChange={e => {
-                                        setSelectedExamen(e.target.value);
-                                        setSelectedMatiereId('');
-                                        resetSaisie();
-                                    }}
-                                    disabled={!selectedPromotion || loadingExam || !!paquet}
-                                    required
-                                >
-                                    <option value="">-- Choisir --</option>
-                                    {filteredExamens.map(ex => <option key={ex.id} value={ex.nom_modele}>{ex.nom_modele}</option>)}
-                                </select>
-                                {loadingExam && <small className="selector-hint">Chargement...</small>}
-                                {!loadingExam && selectedPromotion && filteredExamens.length === 0 && (
-                                    <small className="selector-hint selector-hint--warn">Aucun examen pour cette promotion</small>
-                                )}
-                            </div>
-
-                            <div className="form-group">
-                                <label>Matière</label>
-                                <select
-                                    value={selectedMatiereId}
-                                    onChange={handleMatiereChange}
-                                    disabled={!selectedExamen || loadingMat || !!paquet}
-                                    required
-                                >
-                                    <option value="">-- Choisir --</option>
-                                    {filteredMatieres.map(m => <option key={m.id} value={m.id}>{m.nom_matiere}</option>)}
-                                </select>
-                                {loadingMat && <small className="selector-hint">Chargement...</small>}
-                                {!loadingMat && selectedExamen && filteredMatieres.length === 0 && (
-                                    <small className="selector-hint selector-hint--warn">Aucune matière pour cet examen / cette promotion</small>
-                                )}
-                            </div>
-                        </div>
-                    )}
-
-                    {!paquetPret && (
-                        <div className="paquet-locked-hint">
-                            {!paquet
-                                ? "Démarrez un comptage de paquet pour pouvoir saisir."
-                                : contexteOk
-                                    ? "Paquet complet : envoyez-le en validation pour continuer."
-                                    : "Votre paquet en cours concerne une autre matière / un autre examen."}
-                        </div>
-                    )}
-
-                    {/* ── Recherche élève ── */}
-                    <div className="form-group search-container">
-                        <label>Rechercher un élève</label>
-                        <input
-                            id="recherche_field"
-                            ref={rechercheEleveInputRef}
-                            type="text"
-                            value={rechercheEleve}
-                            onChange={e => { setRechercheEleve(e.target.value); setSelectedEleve(null); }}
-                            onFocus={() => setIsSearchFocused(true)}
-                            onBlur={() => setTimeout(() => setIsSearchFocused(false), 200)}
-                            placeholder="Nom ou N° Incorp..."
-                            autoComplete="off"
-                            disabled={!paquetPret}
-                            required
-                        />
-                        {isSearchFocused && elevesTrouves.length > 0 && (
-                            <div className="search-results">
-                                {elevesTrouves.map(eleve => (
-                                    <div key={eleve.id} className="search-result-item" onMouseDown={() => handleSelectEleve(eleve)}>
-                                        {formatNomEleve(eleve)}
-                                    </div>
-                                ))}
+                        {message && (
+                            <div className={`message ${isError ? 'error' : 'success'}`}>
+                                <span>{message}</span>
                             </div>
                         )}
-                        {selectedEleve ? (
-                            <small style={{ color: '#38a169', display: 'block', marginTop: '4px' }}>
-                                <FaCheckCircle /> Élève sélectionné : {selectedEleve.nom} {selectedEleve.prenom}
-                            </small>
-                        ) : rechercheEleve.trim().length >= 2 && paquetPret && (
-                            <small style={{ color: '#e53e3e', display: 'block', marginTop: '4px' }}>
-                                ⚠ Cliquez sur un élève dans la liste pour le sélectionner.
-                            </small>
-                        )}
-                    </div>
+                    </>
+                )}
 
-                    {/* ── Note ou parcours chronométré ── */}
-                    {isMatiereParcours ? (
+                {/* ══════════ PARCOURS CHRONOMÉTRÉ (PG) : recherche d'élève + heures ══════════ */}
+                {isMatiereParcours && (
+                    <form onSubmit={handleSubmit}>
+                        {/* ── Recherche élève ── */}
+                        <div className="form-group search-container">
+                            <label>Rechercher un élève</label>
+                            <input
+                                id="recherche_field"
+                                ref={rechercheEleveInputRef}
+                                type="text"
+                                value={rechercheEleve}
+                                onChange={e => { setRechercheEleve(e.target.value); setSelectedEleve(null); }}
+                                onFocus={() => setIsSearchFocused(true)}
+                                onBlur={() => setTimeout(() => setIsSearchFocused(false), 200)}
+                                placeholder="Nom ou N° Incorp..."
+                                autoComplete="off"
+                                disabled={!paquetPret}
+                                required
+                            />
+                            {isSearchFocused && elevesTrouves.length > 0 && (
+                                <div className="search-results">
+                                    {elevesTrouves.map(eleve => (
+                                        <div key={eleve.id} className="search-result-item" onMouseDown={() => handleSelectEleve(eleve)}>
+                                            {formatNomEleve(eleve)}
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                            {selectedEleve ? (
+                                <small style={{ color: '#38a169', display: 'block', marginTop: '4px' }}>
+                                    <FaCheckCircle /> Élève sélectionné : {selectedEleve.nom} {selectedEleve.prenom}
+                                </small>
+                            ) : rechercheEleve.trim().length >= 2 && paquetPret && (
+                                <small style={{ color: '#e53e3e', display: 'block', marginTop: '4px' }}>
+                                    ⚠ Cliquez sur un élève dans la liste pour le sélectionner.
+                                </small>
+                            )}
+                        </div>
+
                         <ParcoursChronoForm
                             onNoteCalculee={(n, d, v, t) => { setNote(n); setParcoursInfo({ duree: d, version: v, temps: t }); }}
                             resetSignal={parcoursResetSignal}
                         />
-                    ) : (
-                        <div className="form-group">
-                            <label>Note / 20</label>
-                            <input
-                                id="note-input"
-                                ref={noteInputRef}
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                max="20"
-                                value={note}
-                                onChange={e => setNote(e.target.value)}
-                                disabled={!paquetPret || !selectedEleve}
-                                required
-                            />
-                        </div>
-                    )}
 
-                    <button
-                        className="btn btn-primary btn-block btn-submit-note"
-                        type="submit"
-                        disabled={isSubmitting || !paquetPret || !selectedEleve || note === ''}
-                    >
-                        {isSubmitting ? <><FaSpinner className="spinner" /> Ajout...</> : <><FaSave /> Ajouter à la liste d'attente</>}
-                    </button>
+                        <button
+                            className="btn btn-primary btn-block btn-submit-note"
+                            type="submit"
+                            disabled={isSubmitting || !paquetPret || !selectedEleve || note === ''}
+                        >
+                            {isSubmitting ? <><FaSpinner className="spinner" /> Ajout...</> : <><FaSave /> Ajouter à la liste d'attente</>}
+                        </button>
 
-                    {message && (
-                        <div className={`message ${isError ? 'error' : 'success'}`}>
-                            <span>{message}</span>
-                        </div>
-                    )}
-                </form>
+                        {message && (
+                            <div className={`message ${isError ? 'error' : 'success'}`}>
+                                <span>{message}</span>
+                            </div>
+                        )}
+                    </form>
+                )}
             </div>
 
             {/* ── Liste d'attente du paquet ── */}
-            <PaquetListe type="directe" paquetCtl={paquetCtl} onModifie={fetchStats} />
+            <PaquetListe type="directe" paquetCtl={paquetCtl} onModifie={rafraichir} />
 
             {/* ── Modal félicitations ── */}
             {isMilestoneModalOpen && (
@@ -1187,6 +1490,25 @@ const SaisieDirecte = () => {
 
                 .alert { padding: 10px 15px; border-radius: 6px; margin: 10px 0; }
                 .alert-danger { background: #fed7d7; color: #9b2c2c; border: 1px solid #feb2b2; }
+
+                .groupe-selectors { display: flex; gap: 16px; flex-wrap: wrap; background: #f7fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 18px; margin-bottom: 16px; }
+                .groupe-selectors .form-group { margin-bottom: 0; min-width: 180px; flex: 1; }
+                .groupe-info { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; font-size: 0.85rem; color: #4a5568; margin: 0 0 12px 0; line-height: 1.5; }
+                .groupe-table-wrapper { max-height: 60vh; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 10px; margin-bottom: 16px; }
+                .groupe-table { width: 100%; border-collapse: collapse; }
+                .groupe-table thead th { position: sticky; top: 0; background: #2d3748; color: #fff; text-align: left; padding: 10px 12px; font-size: 0.85rem; z-index: 1; }
+                .groupe-table td { padding: 6px 12px; border-bottom: 1px solid #edf2f7; vertical-align: middle; }
+                .groupe-table tbody tr:hover { background: #f7fafc; }
+                .groupe-table tr.ligne-valide, .groupe-table tr.ligne-attente, .groupe-table tr.ligne-liste { background: #f0fff4; color: #4a5568; }
+                .groupe-table tr.ligne-absent { background: #fff5f5; color: #718096; }
+                .note-cell { width: 90px; padding: 7px 8px; border: 1px solid #cbd5e0; border-radius: 6px; font-size: 1rem; font-weight: 600; text-align: center; }
+                .note-cell:focus { outline: 2px solid #3182ce; border-color: #3182ce; }
+                .note-cell.invalid { border-color: #e53e3e; background: #fff5f5; }
+                .note-cell:disabled { background: #edf2f7; cursor: not-allowed; }
+                .note-cell-erreur { display: block; color: #e53e3e; font-size: 0.75rem; margin-top: 2px; }
+                .badge-etat { display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; }
+                .badge-valide, .badge-attente, .badge-liste { color: #276749; }
+                .badge-absent { color: #c05621; }
 
                 .parcours-chrono-box { background: #f7fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 15px; margin-bottom: 15px; }
                 .parcours-version-selector { display: flex; gap: 8px; margin-bottom: 8px; }
