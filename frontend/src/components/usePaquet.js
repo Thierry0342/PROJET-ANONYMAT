@@ -4,9 +4,9 @@ import axios from 'axios';
 const API_BASE_URL = process.env.REACT_APP_API_URL || '';
 
 // Taille maximale d'un paquet
-export const MAX_PAQUET = 20;
+export const MAX_PAQUET = 51;
 // Délai minimal entre deux vérifications de copie dans la liste d'attente
-export const DELAI_VERIF_MS = 2000;
+export const DELAI_VERIF_MS = 1000;
 
 export default function usePaquet(type) {
     const [paquet, setPaquet] = useState(null);
