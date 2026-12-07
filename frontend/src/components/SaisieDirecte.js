@@ -980,7 +980,7 @@ const SaisieDirecte = () => {
                 <form onSubmit={handleSubmit}>
                     <div className="card-header-actions">
                         <h2>Saisie Directe</h2>
-                        <button type="button" onClick={() => setIsHistoryModalOpen(true)} className="history-btn" title="Voir toutes les saisies">
+                        <button type="button" /* onClick={() => setIsHistoryModalOpen(true)} */ className="history-btn" title="Voir toutes les saisies">
                             <FaHistory />
                         </button>
                     </div>
