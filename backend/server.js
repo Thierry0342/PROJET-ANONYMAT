@@ -1605,8 +1605,9 @@ app.get(apiPaths.resultats.base, authenticateToken, checkRole(['admin', 'control
 
 app.put('/api/resultats/:copieId', authenticateToken, checkRole(['admin', 'controleur']), async (req, res) => {
     const { copieId } = req.params;
-    const { nouvelle_note, motif } = req.body;
+    const { nouvelle_note, motif, nouveau_code } = req.body;
     const utilisateurId = req.user.id;
+
     if (nouvelle_note === undefined || !motif) {
         return res.status(400).json({ message: "La nouvelle note et le motif sont requis." });
     }
@@ -1614,24 +1615,82 @@ app.put('/api/resultats/:copieId', authenticateToken, checkRole(['admin', 'contr
     if (isNaN(noteNum) || noteNum < 0 || noteNum > 20) {
         return res.status(400).json({ message: "La note doit être un nombre entre 0 et 20." });
     }
+
     const connection = await db.getConnection();
     try {
         await connection.beginTransaction();
-        const [copies] = await connection.query("SELECT note FROM copies WHERE id = ?", [copieId]);
+
+        const [copies] = await connection.query(
+            "SELECT note, code_anonyme, matiere_id, eleve_id FROM copies WHERE id = ? FOR UPDATE",
+            [copieId]
+        );
         if (copies.length === 0) {
             await connection.rollback();
             return res.status(404).json({ message: "Résultat non trouvé." });
         }
-        const ancienne_note = copies[0].note;
+        const copie = copies[0];
+        const ancienne_note = copie.note;
+        const ancienCode = copie.code_anonyme;
+
+        let motifFinal = motif;
+        let codeAChanger = false;
+        let codeFinal = ancienCode;
+
+        // ── Gestion du changement de code anonyme (uniquement si la copie en a un) ──
+        if (ancienCode && nouveau_code && nouveau_code.trim() !== '' && nouveau_code.trim() !== ancienCode) {
+            const nouveauCodeTrim = nouveau_code.trim();
+            codeAChanger = true;
+            codeFinal = nouveauCodeTrim;
+
+            // 1. Le nouveau code doit exister dans la base générale des codes
+            const [codesDispo] = await connection.query(
+                "SELECT id FROM codes_anonymes_disponibles WHERE code = ?", [nouveauCodeTrim]
+            );
+            if (codesDispo.length === 0) {
+                await connection.rollback();
+                return res.status(404).json({ message: `Le code ${nouveauCodeTrim} n'existe pas dans la base de données générale.` });
+            }
+
+            // 2. Le nouveau code ne doit pas être déjà utilisé par une autre copie
+            const [copiesExistantes] = await connection.query(
+                "SELECT id, eleve_id FROM copies WHERE code_anonyme = ? AND id != ?",
+                [nouveauCodeTrim, copieId]
+            );
+            if (copiesExistantes.length > 0) {
+                await connection.rollback();
+                return res.status(409).json({ message: `Le code ${nouveauCodeTrim} est déjà utilisé par une autre copie.` });
+            }
+
+            motifFinal = `${motif} | Code changé : ${ancienCode} -> ${nouveauCodeTrim}`;
+        }
+
+        // ── Historique (toujours sur la note) ──
         await connection.query(
             "INSERT INTO historique_modifications_notes (copie_id, ancienne_note, nouvelle_note, motif, modifie_par_utilisateur_id) VALUES (?, ?, ?, ?, ?)",
-            [copieId, ancienne_note, noteNum, motif, utilisateurId]
+            [copieId, ancienne_note, noteNum, motifFinal, utilisateurId]
         );
-        await connection.query("UPDATE copies SET note = ? WHERE id = ?", [noteNum, copieId]);
+
+        // ── Mise à jour de la copie ──
+        if (codeAChanger) {
+            await connection.query("UPDATE copies SET note = ?, code_anonyme = ? WHERE id = ?", [noteNum, codeFinal, copieId]);
+            // Libère l'ancien code, marque le nouveau comme utilisé
+            await connection.query("UPDATE codes_anonymes_disponibles SET est_utilise = 0 WHERE code = ?", [ancienCode]);
+            await connection.query("UPDATE codes_anonymes_disponibles SET est_utilise = 1 WHERE code = ?", [codeFinal]);
+        } else {
+            await connection.query("UPDATE copies SET note = ? WHERE id = ?", [noteNum, copieId]);
+        }
+
         await connection.commit();
+
+        await logActivity(
+            req.user.id, req.user.nom_utilisateur, 'MODIFICATION_NOTE',
+            `A modifié la copie ID ${copieId}${codeAChanger ? ` (code ${ancienCode} -> ${codeFinal})` : ''}.`
+        );
+
         res.json({ message: "La note a été mise à jour avec succès." });
     } catch (err) {
         await connection.rollback();
+        console.error("Erreur modification résultat:", err);
         res.status(500).json({ message: "Erreur interne du serveur." });
     } finally {
         connection.release();
