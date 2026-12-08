@@ -78,13 +78,16 @@ const HistoryModal = ({ resultat, onClose }) => {
 
 const ModificationModal = ({ resultat, onClose, onSave }) => {
     const [nouvelleNote, setNouvelleNote] = useState(resultat.note || '');
+    const [nouveauCode, setNouveauCode] = useState(resultat.code_anonyme || '');
     const [raison, setRaison] = useState('');
+
     const handleSave = () => {
         const noteNum = parseFloat(nouvelleNote);
         if (isNaN(noteNum) || noteNum < 0 || noteNum > 20) { alert("Note valide entre 0 et 20."); return; }
         if (!raison.trim()) { alert("Raison obligatoire."); return; }
-        onSave(resultat.copie_id, nouvelleNote, `Modification: ${resultat.note} -> ${nouvelleNote}. Raison: ${raison}`);
+        onSave(resultat.copie_id, nouvelleNote, nouveauCode, raison);
     };
+
     return (
         <div className="modal-overlay" onClick={onClose}>
             <div className="modal-content" onClick={e => e.stopPropagation()}>
@@ -95,7 +98,14 @@ const ModificationModal = ({ resultat, onClose, onSave }) => {
                 <div className="modal-body">
                     <div className="form-group"><label>Élève</label><input type="text" value={`${resultat.prenom} ${resultat.nom}`} disabled /></div>
                     {resultat.code_anonyme && (
-                        <div className="form-group"><label>Code</label><input type="text" value={resultat.code_anonyme} disabled /></div>
+                        <div className="form-group">
+                            <label>Code</label>
+                            <input
+                                type="text"
+                                value={nouveauCode}
+                                onChange={e => setNouveauCode(e.target.value.toUpperCase())}
+                            />
+                        </div>
                     )}
                     <div className="form-group"><label>Nouvelle Note</label><input type="number" min="0" max="20" step="0.25" value={nouvelleNote} onChange={e => setNouvelleNote(e.target.value)} /></div>
                     <div className="form-group"><label>Raison</label><textarea rows="3" value={raison} onChange={e => setRaison(e.target.value)}></textarea></div>
@@ -357,11 +367,16 @@ function Resultats() {
             .finally(() => setIsExporting(false));
     };
 
-    const handleSaveModification = (copieId, nouvelleNote, motif) => {
-        axios.put(`/api/resultats/${copieId}`, { nouvelle_note: nouvelleNote, motif }, authConfig())
-            .then(() => { setEditingResult(null); rafraichir(); })
-            .catch(() => alert("Erreur"));
-    };
+   const handleSaveModification = (copieId, nouvelleNote, nouveauCode, raison) => {
+    const motif = `Modification: ${editingResult.note} -> ${nouvelleNote}. Raison: ${raison}`;
+    axios.put(`/api/resultats/${copieId}`, {
+        nouvelle_note: nouvelleNote,
+        nouveau_code: nouveauCode,
+        motif
+    }, authConfig())
+        .then(() => { setEditingResult(null); rafraichir(); })
+        .catch((err) => alert(err.response?.data?.message || "Erreur"));
+};
 
     const handleDelete = (copieId, nomEleve) => {
         if (window.confirm(`Supprimer la note de ${nomEleve} ?`)) {
