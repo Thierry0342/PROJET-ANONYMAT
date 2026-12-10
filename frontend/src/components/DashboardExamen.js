@@ -366,58 +366,59 @@ const DashboardExamen = () => {
         fetchData();
     }, [typeExamen, apiPopulation, selectedPromotion]);
 
-    useEffect(() => {
-        if (!details || details.classement.length === 0) return;
-        if (isDataReady) return;
+useEffect(() => {
+    if (!details || details.classement.length === 0) return;
+    if (isDataReady) return;
 
-        let isMounted = true;
+    let isMounted = true;
 
-        const fetchAllExtraData = async () => {
-            const rawStudents = details.classement;
-            const courNormalise = selectedPromotion ? selectedPromotion.replace(/[^0-9]/g, '') : '';
-            const incorporations = rawStudents.map(s => String(s.numero_incorporation));
+    // Renvoie toujours un tableau, même si l'appel a échoué ou renvoyé autre chose
+    const toArray = (res) =>
+        (res.status === 'fulfilled' && Array.isArray(res.value.data)) ? res.value.data : [];
 
-            try {
-              const [sancRes, consultRes, absenceRes, obsRes] = await Promise.allSettled([
-    axios.post(`${EXTERNAL_API_BASE_URL}/api/sanctions/bulk`,
-        { incorporations, cour: courNormalise }, { timeout: 5000 }),
-    axios.post(`${EXTERNAL_API_BASE_URL}/api/consultation/bulk`,
-        { incorporations, cour: courNormalise }, { timeout: 5000 }),
-    axios.post(`${EXTERNAL_API_BASE_URL}/api/absence/bulk`,
-        { incorporations, cour: courNormalise }, { timeout: 5000 }),
- axios.post(`${EXTERNAL_API_BASE_URL}/api/observations/bulk`,
-    { incorporations, cour: courNormalise }, { timeout: 5000 })
-]);
+    // Regroupe une liste par numéro d'incorporation de l'élève
+    const groupByIncorp = (list) => {
+        const map = {};
+        list.forEach(item => {
+            const incorp = String(item.Eleve?.numeroIncorporation || '');
+            if (!map[incorp]) map[incorp] = [];
+            map[incorp].push(item);
+        });
+        return map;
+    };
 
-const allSanctions     = sancRes.status    === 'fulfilled' ? sancRes.value.data    : [];
-const allConsultations = consultRes.status === 'fulfilled' ? consultRes.value.data : [];
-const allAbsences      = absenceRes.status === 'fulfilled' ? absenceRes.value.data : [];
-const allObservations  = obsRes.status     === 'fulfilled' ? obsRes.value.data     : [];
+    const fetchAllExtraData = async () => {
+        const rawStudents = details.classement;
+        const courNormalise = selectedPromotion ? selectedPromotion.replace(/[^0-9]/g, '') : '';
+        const incorporations = rawStudents.map(s => String(s.numero_incorporation));
+        const body = { incorporations, cour: courNormalise };
+        const opts = { timeout: 5000 };
 
-                const consultationsMap = {};
-                allConsultations.forEach(c => {
-                    const incorp = String(c.Eleve?.numeroIncorporation || '');
-                    if (!consultationsMap[incorp]) consultationsMap[incorp] = [];
-                    consultationsMap[incorp].push(c);
-                });
+        try {
+            const results = await Promise.allSettled([
+                axios.post(`${EXTERNAL_API_BASE_URL}/api/sanctions/bulk`,     body, opts),
+                axios.post(`${EXTERNAL_API_BASE_URL}/api/consultation/bulk`,  body, opts),
+                axios.post(`${EXTERNAL_API_BASE_URL}/api/absence/bulk`,       body, opts),
+                axios.post(`${EXTERNAL_API_BASE_URL}/api/observations/bulk`,  body, opts)
+            ]);
+            const [sancRes, consultRes, absenceRes, obsRes] = results;
 
-                const absencesMap = {};
-                allAbsences.forEach(a => {
-                    const incorp = String(a.Eleve?.numeroIncorporation || '');
-                    if (!absencesMap[incorp]) absencesMap[incorp] = [];
-                    absencesMap[incorp].push(a);
-                });
+            // Diagnostic : indique dans la console quel appel a échoué
+            ['sanctions', 'consultation', 'absence', 'observations'].forEach((nom, i) => {
+                if (results[i].status === 'rejected') {
+                    console.warn(`[DashboardExamen] Appel "${nom}" échoué :`,
+                        results[i].reason?.response?.status || results[i].reason?.message);
+                }
+            });
 
-                const sanctionsMap = {};
-                allSanctions.forEach(s => {
-                    const incorp = String(s.Eleve?.numeroIncorporation || '');
-                    if (!sanctionsMap[incorp]) sanctionsMap[incorp] = [];
-                    sanctionsMap[incorp].push(s);
-                });
+            const consultationsMap = groupByIncorp(toArray(consultRes));
+            const absencesMap      = groupByIncorp(toArray(absenceRes));
+            const sanctionsMap     = groupByIncorp(toArray(sancRes));
+            const observationsMap  = groupByIncorp(toArray(obsRes));
 
-                const allEnrichedStudents = rawStudents.map(student => {
-                    const incorp = String(student.numero_incorporation || '').trim();
-                    return {
+            const allEnrichedStudents = rawStudents.map(student => {
+                const incorp = String(student.numero_incorporation || '').trim();
+                return {
                     ...student,
                     rawConsultations: consultationsMap[incorp] || [],
                     rawAbsences:      absencesMap[incorp]      || [],
@@ -425,29 +426,24 @@ const allObservations  = obsRes.status     === 'fulfilled' ? obsRes.value.data  
                     rawObservations:  observationsMap[incorp]  || [],
                     observationCount: (observationsMap[incorp] || []).length
                 };
-                });
-                const observationsMap = {};
-                allObservations.forEach(o => {
-                    const incorp = String(o.Eleve?.numeroIncorporation || '');
-                    if (!observationsMap[incorp]) observationsMap[incorp] = [];
-                    observationsMap[incorp].push(o);
-                });
+            });
 
-                if (isMounted) {
-                    setClassementWithRawDetails(allEnrichedStudents);
-                    setIsDataReady(true);
-                }
-            } catch (err) {
-                if (isMounted) {
-                    setClassementWithRawDetails(rawStudents);
-                    setIsDataReady(true);
-                }
+            if (isMounted) {
+                setClassementWithRawDetails(allEnrichedStudents);
+                setIsDataReady(true);
             }
-        };
+        } catch (err) {
+            console.error('[DashboardExamen] Erreur lors de l\'enrichissement :', err);
+            if (isMounted) {
+                setClassementWithRawDetails(rawStudents);
+                setIsDataReady(true);
+            }
+        }
+    };
 
-        fetchAllExtraData();
-        return () => { isMounted = false; };
-    }, [details, isDataReady, selectedPromotion]);
+    fetchAllExtraData();
+    return () => { isMounted = false; };
+}, [details, isDataReady, selectedPromotion]);
 
     const sourceDataDynamique = useMemo(() => {
         if (!isDataReady) return details ? details.classement : [];
