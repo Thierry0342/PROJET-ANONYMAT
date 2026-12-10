@@ -385,8 +385,8 @@ const DashboardExamen = () => {
         { incorporations, cour: courNormalise }, { timeout: 5000 }),
     axios.post(`${EXTERNAL_API_BASE_URL}/api/absence/bulk`,
         { incorporations, cour: courNormalise }, { timeout: 5000 }),
-    axios.post(`${EXTERNAL_API_BASE_URL}/api/observation/bulk`,
-        { incorporations, cour: courNormalise }, { timeout: 5000 })
+ axios.post(`${EXTERNAL_API_BASE_URL}/api/observations/bulk`,
+    { incorporations, cour: courNormalise }, { timeout: 5000 })
 ]);
 
 const allSanctions     = sancRes.status    === 'fulfilled' ? sancRes.value.data    : [];
