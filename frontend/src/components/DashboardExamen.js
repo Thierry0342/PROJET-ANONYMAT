@@ -378,18 +378,21 @@ const DashboardExamen = () => {
             const incorporations = rawStudents.map(s => String(s.numero_incorporation));
 
             try {
-                const [sancRes, consultRes, absenceRes] = await Promise.allSettled([
-                    axios.post(`${EXTERNAL_API_BASE_URL}/api/sanctions/bulk`,
-                        { incorporations, cour: courNormalise }, { timeout: 5000 }),
-                    axios.post(`${EXTERNAL_API_BASE_URL}/api/consultation/bulk`,
-                        { incorporations, cour: courNormalise }, { timeout: 5000 }),
-                    axios.post(`${EXTERNAL_API_BASE_URL}/api/absence/bulk`,
-                        { incorporations, cour: courNormalise }, { timeout: 5000 })
-                ]);
+              const [sancRes, consultRes, absenceRes, obsRes] = await Promise.allSettled([
+    axios.post(`${EXTERNAL_API_BASE_URL}/api/sanctions/bulk`,
+        { incorporations, cour: courNormalise }, { timeout: 5000 }),
+    axios.post(`${EXTERNAL_API_BASE_URL}/api/consultation/bulk`,
+        { incorporations, cour: courNormalise }, { timeout: 5000 }),
+    axios.post(`${EXTERNAL_API_BASE_URL}/api/absence/bulk`,
+        { incorporations, cour: courNormalise }, { timeout: 5000 }),
+    axios.post(`${EXTERNAL_API_BASE_URL}/api/observation/bulk`,
+        { incorporations, cour: courNormalise }, { timeout: 5000 })
+]);
 
-                const allSanctions     = sancRes.status    === 'fulfilled' ? sancRes.value.data    : [];
-                const allConsultations = consultRes.status === 'fulfilled' ? consultRes.value.data : [];
-                const allAbsences      = absenceRes.status === 'fulfilled' ? absenceRes.value.data : [];
+const allSanctions     = sancRes.status    === 'fulfilled' ? sancRes.value.data    : [];
+const allConsultations = consultRes.status === 'fulfilled' ? consultRes.value.data : [];
+const allAbsences      = absenceRes.status === 'fulfilled' ? absenceRes.value.data : [];
+const allObservations  = obsRes.status     === 'fulfilled' ? obsRes.value.data     : [];
 
                 const consultationsMap = {};
                 allConsultations.forEach(c => {
@@ -415,11 +418,19 @@ const DashboardExamen = () => {
                 const allEnrichedStudents = rawStudents.map(student => {
                     const incorp = String(student.numero_incorporation || '').trim();
                     return {
-                        ...student,
-                        rawConsultations: consultationsMap[incorp] || [],
-                        rawAbsences:      absencesMap[incorp]      || [],
-                        sanctionCount:    (sanctionsMap[incorp]    || []).length
-                    };
+                    ...student,
+                    rawConsultations: consultationsMap[incorp] || [],
+                    rawAbsences:      absencesMap[incorp]      || [],
+                    sanctionCount:    (sanctionsMap[incorp]    || []).length,
+                    rawObservations:  observationsMap[incorp]  || [],
+                    observationCount: (observationsMap[incorp] || []).length
+                };
+                });
+                const observationsMap = {};
+                allObservations.forEach(o => {
+                    const incorp = String(o.Eleve?.numeroIncorporation || '');
+                    if (!observationsMap[incorp]) observationsMap[incorp] = [];
+                    observationsMap[incorp].push(o);
                 });
 
                 if (isMounted) {
@@ -503,6 +514,10 @@ const DashboardExamen = () => {
     const countConsultations   = isDataReady ? elevesConsultation.length : '...';
     const elevesSanctionnes    = sourceData.filter(s => s.sanctionCount > 0).sort((a, b) => b.sanctionCount - a.sanctionCount);
     const countSanctions       = isDataReady ? elevesSanctionnes.length : '...';
+    const elevesObservations = sourceData
+    .filter(s => s.observationCount > 0)
+    .sort((a, b) => b.observationCount - a.observationCount);
+    const countObservations = isDataReady ? elevesObservations.length : '...';
     const elevesIndisponibles  = sourceData.filter(s => s.absenceDays > 0 || s.consultationDays > 0);
     const countIndisponibles   = isDataReady ? elevesIndisponibles.length : '...';
 
@@ -584,6 +599,36 @@ const DashboardExamen = () => {
             mappedData
         );
     };
+    const handleObservationsClick = () => {
+    if (!isDataReady) return;
+    const mappedData = elevesObservations.map(s => ({
+        ...s,
+        nomComplet: `${s.prenom} ${s.nom}`,
+        incorporation: s.numero_incorporation,
+        observationCountDisplay: `${s.observationCount} observation(s)`,
+        dernieresObservations: (s.rawObservations || [])
+            .slice(0, 2)
+            .map(o => `${o.date ? `[${o.date}] ` : ''}${o.contenu || ''}${o.auteur ? ` (${o.auteur})` : ''}`)
+            .join(' | ') || '—',
+        actionBtn: (
+            <button className="btn-details-action"
+                onClick={(e) => { e.stopPropagation(); handleStudentSelectFromModal(s); }}>
+                <i className="fa fa-eye"></i> Détail
+            </button>
+        )
+    }));
+    showModalWithData('Liste des Élèves avec Observations',
+        [
+            { key: 'rang', header: 'Rang' },
+            { key: 'nomComplet', header: 'Nom' },
+            { key: 'incorporation', header: 'Incorp.' },
+            { key: 'observationCountDisplay', header: 'Nombre' },
+            { key: 'dernieresObservations', header: 'Aperçu' },
+            { key: 'actionBtn', header: 'Action' }
+        ],
+        mappedData
+    );
+};
 
     const filteredClassement = useMemo(() => {
         const search = (searchTerm || '').toLowerCase();
@@ -1032,6 +1077,22 @@ const DashboardExamen = () => {
                         onExportPdf={()   => exportDataToPdf  ("Sanctions", [{ key: 'rang', header: 'Rang' }, { key: 'nomComplet', header: 'Nom' }, { key: 'sanctionCount', header: 'Nombre' }], mapMoyenne(elevesSanctionnes))}
                     />
                     <StatCardRedesign
+                            title="Observations" value={countObservations} isLoading={!isDataReady}
+                            onClick={handleObservationsClick}
+                            highlight={isDataReady && typeof countObservations === 'number' && countObservations > 0}
+                            icon="fa-commenting-o"
+                            onExportExcel={() => exportDataToExcel("Observations", [
+                                { key: 'rang', header: 'Rang' },
+                                { key: 'nomComplet', header: 'Nom' },
+                                { key: 'observationCount', header: 'Nombre' }
+                            ], mapMoyenne(elevesObservations))}
+                            onExportPdf={() => exportDataToPdf("Observations", [
+                                { key: 'rang', header: 'Rang' },
+                                { key: 'nomComplet', header: 'Nom' },
+                                { key: 'observationCount', header: 'Nombre' }
+                            ], mapMoyenne(elevesObservations))}
+                        />
+                    <StatCardRedesign
                             title="Absents / Indisponibles" value={countIndisponibles} isLoading={!isDataReady}
                             onClick={handleAbsentsClick} icon="fa-user-times"
                             onExportExcel={() => exportDataToExcel("Absents_Indisponibles", [
@@ -1157,6 +1218,11 @@ const DashboardExamen = () => {
                                                         <i className="fa fa-gavel"></i> {s.sanctionCount} S
                                                     </span>
                                                 )}
+                                                {s.observationCount > 0 && (
+                                                <span className="status-badge" style={{ backgroundColor: '#0ea5e9' }} title={`${s.observationCount} observation(s)`}>
+                                                    <i className="fa fa-commenting-o"></i> {s.observationCount} O
+                                                </span>
+                                            )}
                                             </div>
                                         </td>
                                     </tr>

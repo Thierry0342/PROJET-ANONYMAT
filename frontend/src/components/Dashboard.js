@@ -9,6 +9,10 @@ import autoTable from 'jspdf-autotable';
 import './Dashboard.css';
 import { EXTERNAL_API_BASE_URL } from '../config/apiConfig';
 
+// ── Notification de mise à jour (affichée une seule fois par navigateur) ──
+// Pour une future mise à jour, changez la clé (ex: 'v2') et elle réapparaîtra.
+const UPDATE_NOTICE_KEY = 'updateNotice_observations_v1';
+
 const formatNom = (nom) => {
     return nom ? nom.toUpperCase() : '';
 };
@@ -21,7 +25,7 @@ const formatPrenom = (prenom) => {
         .map(word => word.charAt(0).toUpperCase() + word.slice(1))
         .join(' ');
 };
-//test
+
 const formatStatutLabel = (statut) => {
     if (!statut) return 'N/A';
     switch (statut.toLowerCase()) {
@@ -61,9 +65,9 @@ const calculateCombinedHealthStats = (consultations, absences) => {
         consultations.forEach(c => {
             if (!c.dateDepart) return;
             const start = new Date(c.dateDepart);
-            // ✅ Si pas de dateArrive, on utilise aujourd'hui
-            const dateArriveEffective = c.dateArrive 
-                ? new Date(c.dateArrive) 
+            // Si pas de dateArrive, on utilise aujourd'hui
+            const dateArriveEffective = c.dateArrive
+                ? new Date(c.dateArrive)
                 : new Date();
             start.setHours(0, 0, 0, 0);
             dateArriveEffective.setHours(0, 0, 0, 0);
@@ -145,6 +149,16 @@ const Dashboard = () => {
     const [modalColumns, setModalColumns] = useState([]);
     const [ajournementThreshold, setAjournementThreshold] = useState(10);
 
+    // ── Notification de mise à jour ──
+    const [showUpdateNotice, setShowUpdateNotice] = useState(() => {
+        try { return !localStorage.getItem(UPDATE_NOTICE_KEY); }
+        catch (e) { return true; }
+    });
+    const dismissUpdateNotice = () => {
+        setShowUpdateNotice(false);
+        try { localStorage.setItem(UPDATE_NOTICE_KEY, '1'); } catch (e) { /* stockage indisponible */ }
+    };
+
     // GESTION DES COLONNES DU LEADERBOARD (Motif masqué par défaut)
     const [showColMenu, setShowColMenu] = useState(false);
     const [visibleCols, setVisibleCols] = useState({
@@ -157,29 +171,29 @@ const Dashboard = () => {
 
     const isSelectionComplete = selectedPromotion !== 'all' && selectedPopulation !== 'all';
 
-   useEffect(() => {
-    const fetchPromotions = async () => {
-        try {
-            const token = localStorage.getItem('token');
-            const res = await axios.get('/api/promotions', {
-                headers: { Authorization: `Bearer ${token}` }
-            });
-            const list = res.data || [];
-            setPromotionsList(list);
+    useEffect(() => {
+        const fetchPromotions = async () => {
+            try {
+                const token = localStorage.getItem('token');
+                const res = await axios.get('/api/promotions', {
+                    headers: { Authorization: `Bearer ${token}` }
+                });
+                const list = res.data || [];
+                setPromotionsList(list);
 
-            // ✅ Sélectionner automatiquement la promotion la plus récente
-            if (list.length > 0) {
-                const derniere = list[0]; // ou list[0] selon l'ordre retourné
-                setSelectedPromotion(derniere);
-                setSelectedPopulation('total');
-                localStorage.setItem('selectedPromotion', derniere);
+                // Sélectionner automatiquement la promotion la plus récente
+                if (list.length > 0) {
+                    const derniere = list[0]; // ou list[list.length - 1] selon l'ordre retourné
+                    setSelectedPromotion(derniere);
+                    setSelectedPopulation('total');
+                    localStorage.setItem('selectedPromotion', derniere);
+                }
+            } catch (e) {
+                setError('Impossible de charger les promotions.');
             }
-        } catch (e) {
-            setError('Impossible de charger les promotions.');
-        }
-    };
-    fetchPromotions();
-}, []);
+        };
+        fetchPromotions();
+    }, []);
 
     useEffect(() => {
         if (!isSelectionComplete) return;
@@ -253,7 +267,7 @@ const Dashboard = () => {
                                     imagePath: eleveInfo?.image ? `${EXTERNAL_API_BASE_URL}${eleveInfo.image}` : null,
                                     motif_conseil: decisionMatch?.motif || 'Non renseigné'
                                 };
-                            } catch(e) {
+                            } catch (e) {
                                 const decisionMatch = decisionsList.find(d => String(d.eleve_id) === String(st.id) || String(d.numero_incorporation) === String(st.numero_incorporation));
                                 return {
                                     ...st,
@@ -274,23 +288,22 @@ const Dashboard = () => {
         }
     }, [selectedPromotion, selectedPopulation, isSelectionComplete]);
 
-   useEffect(() => {
-    if (!isSelectionComplete || !detailedRanking || detailedRanking.length === 0) {
-        setClassementWithDetails([]);
-        setIsDataReady(true);
-        return;
-    }
+    useEffect(() => {
+        if (!isSelectionComplete || !detailedRanking || detailedRanking.length === 0) {
+            setClassementWithDetails([]);
+            setIsDataReady(true);
+            return;
+        }
 
-    let isMounted = true;
+        let isMounted = true;
 
-    const fetchEnrichedData = async () => {
-        const rawStudents = detailedRanking;
-        const incorporations = rawStudents.map(s => String(s.numero_incorporation));
-        const courNormalise = selectedPromotion ? selectedPromotion.replace(/[^0-9]/g, '') : '';
+        const fetchEnrichedData = async () => {
+            const rawStudents = detailedRanking;
+            const incorporations = rawStudents.map(s => String(s.numero_incorporation));
+            const courNormalise = selectedPromotion ? selectedPromotion.replace(/[^0-9]/g, '') : '';
 
-
-        try {
-           const [sancRes, absenceRes, consultRes] = await Promise.allSettled([
+            try {
+                const [sancRes, absenceRes, consultRes] = await Promise.allSettled([
                     axios.post(`${EXTERNAL_API_BASE_URL}/api/sanctions/bulk`,
                         { incorporations, cour: courNormalise },
                         { timeout: 5000 }
@@ -300,71 +313,71 @@ const Dashboard = () => {
                         { timeout: 5000 }
                     ),
                     axios.post(`${EXTERNAL_API_BASE_URL}/api/consultation/bulk`,
-                    { incorporations, cour: courNormalise },
-                    { timeout: 5000 }
-                )
+                        { incorporations, cour: courNormalise },
+                        { timeout: 5000 }
+                    )
                 ]);
 
-            const allSanctions     = sancRes.status     === 'fulfilled' ? sancRes.value.data     : [];
-            const allAbsences      = absenceRes.status  === 'fulfilled' ? absenceRes.value.data  : [];
-            const allConsultations = consultRes.status  === 'fulfilled' ? consultRes.value.data  : [];
+                const allSanctions     = sancRes.status     === 'fulfilled' ? sancRes.value.data     : [];
+                const allAbsences      = absenceRes.status  === 'fulfilled' ? absenceRes.value.data  : [];
+                const allConsultations = consultRes.status  === 'fulfilled' ? consultRes.value.data  : [];
 
-            // Grouper absences par incorporation
-            const absencesMap = {};
-            allAbsences.forEach(a => {
-                const incorp = String(a.Eleve?.numeroIncorporation || '');
-                if (!absencesMap[incorp]) absencesMap[incorp] = [];
-                absencesMap[incorp].push(a);
-            });
+                // Grouper absences par incorporation
+                const absencesMap = {};
+                allAbsences.forEach(a => {
+                    const incorp = String(a.Eleve?.numeroIncorporation || '');
+                    if (!absencesMap[incorp]) absencesMap[incorp] = [];
+                    absencesMap[incorp].push(a);
+                });
 
-            // Grouper consultations par incorporation
-            const consultationsMap = {};
-            allConsultations.forEach(c => {
-                const incorp = String(c.Eleve?.numeroIncorporation || '');
-                if (!consultationsMap[incorp]) consultationsMap[incorp] = [];
-                consultationsMap[incorp].push(c);
-            });
+                // Grouper consultations par incorporation
+                const consultationsMap = {};
+                allConsultations.forEach(c => {
+                    const incorp = String(c.Eleve?.numeroIncorporation || '');
+                    if (!consultationsMap[incorp]) consultationsMap[incorp] = [];
+                    consultationsMap[incorp].push(c);
+                });
 
-            // Fusion des données
-            const enriched = rawStudents.map(st => {
-                const incorp   = String(st.numero_incorporation);
-                const consults = consultationsMap[incorp] || [];
-                const absences = absencesMap[incorp]      || [];
-                const health   = calculateCombinedHealthStats(consults, absences);
+                // Fusion des données
+                const enriched = rawStudents.map(st => {
+                    const incorp   = String(st.numero_incorporation);
+                    const consults = consultationsMap[incorp] || [];
+                    const absences = absencesMap[incorp]      || [];
+                    const health   = calculateCombinedHealthStats(consults, absences);
 
-                const stSanc = allSanctions.filter(s =>
-                    s.Eleve && String(s.Eleve.numeroIncorporation) === incorp
-                );
-                const arDays = stSanc.reduce((sum, s) => {
-                    const taux = (s.taux || '').toUpperCase();
-                    return taux.includes('AR') ? sum + (parseInt(taux) || 0) : sum;
-                }, 0);
+                    const stSanc = allSanctions.filter(s =>
+                        s.Eleve && String(s.Eleve.numeroIncorporation) === incorp
+                    );
+                    const arDays = stSanc.reduce((sum, s) => {
+                        const taux = (s.taux || '').toUpperCase();
+                        return taux.includes('AR') ? sum + (parseInt(taux) || 0) : sum;
+                    }, 0);
 
-                return {
-                    ...st,
-                    consultationDays: health.total,
-                    consultationMax:  health.maxContinuous,
-                    sanctionCount:    stSanc.length,
-                    totalARDays:      arDays,
-                    healthDetails:    health.details
-                };
-            });
+                    return {
+                        ...st,
+                        consultationDays: health.total,
+                        consultationMax:  health.maxContinuous,
+                        sanctionCount:    stSanc.length,
+                        totalARDays:      arDays,
+                        healthDetails:    health.details
+                    };
+                });
 
-            if (isMounted) {
-                setClassementWithDetails(enriched);
-                setIsDataReady(true);
+                if (isMounted) {
+                    setClassementWithDetails(enriched);
+                    setIsDataReady(true);
+                }
+            } catch (err) {
+                if (isMounted) {
+                    setClassementWithDetails(rawStudents);
+                    setIsDataReady(true);
+                }
             }
-        } catch (err) {
-            if (isMounted) {
-                setClassementWithDetails(rawStudents);
-                setIsDataReady(true);
-            }
-        }
-    };
+        };
 
-    fetchEnrichedData();
-    return () => { isMounted = false; };
-}, [detailedRanking, isSelectionComplete, selectedPromotion]);
+        fetchEnrichedData();
+        return () => { isMounted = false; };
+    }, [detailedRanking, isSelectionComplete, selectedPromotion]);
 
     const handleShowEvolutionDetail = useCallback((student) => {
         const columns = [
@@ -438,12 +451,12 @@ const Dashboard = () => {
     const motifStats = useMemo(() => {
         if (selectedPopulation !== 'conseil') return [];
         const grouped = {};
-        
+
         filteredLeaderboard.forEach(st => {
             const motif = st.motif_conseil || 'Non renseigné';
             if (!grouped[motif]) grouped[motif] = { total: 0, admis: 0 };
             grouped[motif].total += 1;
-            
+
             // Si la moyenne de repêchage >= 12, on le compte comme admis
             if (parseFloat(st.moyenneRepechage) >= 12) {
                 grouped[motif].admis += 1;
@@ -465,13 +478,13 @@ const Dashboard = () => {
         doc.setFont("helvetica", "normal");
 
         doc.text("MINISTERE DELEGUE", 55, 15, { align: 'center' });
-        doc.text("EN CHARGE DE LA GENDARMERIE NATIONALE",55 , 20, { align: 'center' });
+        doc.text("EN CHARGE DE LA GENDARMERIE NATIONALE", 55, 20, { align: 'center' });
         doc.line(40, 22, 70, 22);
         doc.text("COMMANDEMENT DE LA GENDARMERIE NATIONALE", 55, 28, { align: 'center' });
         doc.line(40, 30, 70, 30);
         doc.text("ECOLE DE LA GENDARMERIE NATIONALE", 55, 36, { align: 'center' });
         doc.text("D'AMBOSITRA", 55, 41, { align: 'center' });
-        doc.line(40,43,70,43);
+        doc.line(40, 43, 70, 43);
 
         doc.text("REPOBLIKAN'I MADAGASIKARA", 155, 15, { align: 'center' });
         doc.setFont("helvetica", "italic");
@@ -485,7 +498,7 @@ const Dashboard = () => {
         doc.text(`DU REPECHAGE ${selectedPromotion}  COURS DE FORMATION DES ELEVES GENDARMES`, 105, titleY + 6, { align: 'center' });
 
         const tableColumn = ["RANG", "NOM ET PRENOM", "MATRICULE", "MOYENNE"];
-        const tableRows = []; // CORRECTION ICI (Ajout du `const`)
+        const tableRows = [];
 
         filteredLeaderboard.forEach((student) => {
             const currentMoy = parseFloat(student.moyenneRepechage) || 0;
@@ -499,7 +512,7 @@ const Dashboard = () => {
             const matriculeText = student.matricule || 'N/A';
             const moyenneText = student.moyenneRepechage || 'N/A';
 
-            tableRows.push([rankText, nomPrenom, matriculeText,  moyenneText]);
+            tableRows.push([rankText, nomPrenom, matriculeText, moyenneText]);
         });
 
         autoTable(doc, {
@@ -561,7 +574,7 @@ const Dashboard = () => {
         doc.text("Commandant de l'École de la gendarmerie Nationale", 150, finalY + 14, { align: 'center' });
 
         let fileName = `Liste_Conseil_${selectedPromotion}`;
-        if(filterTypeConseil !== 'all') fileName += `_${filterTypeConseil}`;
+        if (filterTypeConseil !== 'all') fileName += `_${filterTypeConseil}`;
         doc.save(`${fileName}.pdf`);
     };
 
@@ -604,7 +617,7 @@ const Dashboard = () => {
                             </div>
                         </div>
                     </td>
-                    
+
                     {visibleCols.decision && (
                         <td className="center-cell">
                             <div className={`badge-decision ${student.statut}`}>
@@ -612,7 +625,7 @@ const Dashboard = () => {
                             </div>
                         </td>
                     )}
-                    
+
                     {visibleCols.motif && (
                         <td className="center-cell" style={{ fontSize: '0.85rem', color: '#555', fontStyle: 'italic', maxWidth: '120px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={student.motif_conseil || 'Non renseigné'}>
                             {student.motif_conseil || 'Non renseigné'}
@@ -656,7 +669,7 @@ const Dashboard = () => {
                                         <div className="photo-label">PARCOURS ACADÉMIQUE</div>
                                     </div>
                                     <div className="history-strip-line">
-                                        <div className="stats-sanct-container" style={{display: 'flex', gap: '20px', marginBottom: '15px', padding: '10px', background: '#f8f9fa', borderRadius: '5px', fontSize: '0.9em'}}>
+                                        <div className="stats-sanct-container" style={{ display: 'flex', gap: '20px', marginBottom: '15px', padding: '10px', background: '#f8f9fa', borderRadius: '5px', fontSize: '0.9em' }}>
                                             <span><i className="fa fa-medkit"></i> Consultations: <strong>{healthData?.consultationDays || 0} jours</strong></span>
                                             <span><i className="fa fa-gavel"></i> Sanctions: <strong>{healthData?.sanctionCount || 0}</strong></span>
                                         </div>
@@ -722,7 +735,7 @@ const Dashboard = () => {
     const countSup12 = filteredSourceData.filter(s => parseFloat(s.moyenne) >= 12).length;
     const countInf12 = filteredSourceData.filter(s => s.moyenne !== null && parseFloat(s.moyenne) < 12).length;
     const countAjournement = filteredSourceData.filter(s => s.moyenne !== null && parseFloat(s.moyenne) < parseFloat(ajournementThreshold)).length;
-    
+
     // Calcul du pourcentage global de réussite (moyenne >= 12) pour la carte Bilan
     const totalTauxReussite = countStudents > 0 ? ((countSup12 / countStudents) * 100).toFixed(1) + '%' : '0%';
 
@@ -731,28 +744,30 @@ const Dashboard = () => {
         (s.moyenne !== null && parseFloat(s.moyenne) < 8) ||
         (s.totalARDays >= 20)
     ).length : 'Calcul...';
-const sortedExams = (examSummaries || []).filter(e => {
-    const nomUpper = e.typeExamen.toUpperCase();
 
-    //  N'afficher que si au moins un élève a une note ou un examen complet
-    if ((e.stats.elevesAvecNote || 0) === 0) return false;
+    const sortedExams = (examSummaries || []).filter(e => {
+        const nomUpper = e.typeExamen.toUpperCase();
 
-    if (selectedPopulation === 'conseil') {
-        return nomUpper.includes('REPECHAGE') || nomUpper === 'GENERAL';
-    }
-    return !nomUpper.includes('REPECHAGE');
-}).sort((a, b) => {
-    const order = (t) => {
-        const up = t.toUpperCase();
-        if (up === 'GENERAL') return 0;
-        if (up.includes('FETTA')) return 1;
-        if (up.includes('TEST')) return 2;
-        if (up.includes('MI')) return 3;
-        if (up.includes('STAGE')) return 4;
-        return 99;
-    };
-    return order(a.typeExamen) - order(b.typeExamen);
-});
+        // N'afficher que si au moins un élève a une note ou un examen complet
+        if ((e.stats.elevesAvecNote || 0) === 0) return false;
+
+        if (selectedPopulation === 'conseil') {
+            return nomUpper.includes('REPECHAGE') || nomUpper === 'GENERAL';
+        }
+        return !nomUpper.includes('REPECHAGE');
+    }).sort((a, b) => {
+        const order = (t) => {
+            const up = t.toUpperCase();
+            if (up === 'GENERAL') return 0;
+            if (up.includes('FETTA')) return 1;
+            if (up.includes('TEST')) return 2;
+            if (up.includes('MI')) return 3;
+            if (up.includes('STAGE')) return 4;
+            return 99;
+        };
+        return order(a.typeExamen) - order(b.typeExamen);
+    });
+
     if (showIntro) return <WelcomePage onComplete={() => setShowIntro(false)} />;
 
     return (
@@ -792,76 +807,98 @@ const sortedExams = (examSummaries || []).filter(e => {
             </div>
 
             <div className="dashboard-scrollable-content">
+                {/* ── Notification de mise à jour ── */}
+                {showUpdateNotice && (
+                    <div className="update-notice" role="status">
+                        <div className="update-notice-icon">
+                            <i className="fa fa-bell"></i>
+                        </div>
+                        <div className="update-notice-body">
+                            <strong>Mise à jour : nouvelle card « Observations »</strong>
+                            <p>
+                                Les dashboards d'examen affichent désormais une card <b>Observations</b> à côté de
+                                « Élèves Sanctionnés » : nombre d'élèves concernés, liste détaillée (date, contenu, auteur),
+                                badge « O » dans le classement et export PDF / Excel.
+                                Pour la voir, cliquez sur <b>Analyser</b> sur l'un des examens ci-dessous.
+                            </p>
+                        </div>
+                        <div className="update-notice-actions">
+                            <button className="update-notice-btn" onClick={dismissUpdateNotice}>Compris</button>
+                        </div>
+                        <button className="update-notice-close" onClick={dismissUpdateNotice} title="Fermer">&times;</button>
+                    </div>
+                )}
+
                 {!isSelectionComplete ? renderInstructionGuide() : (
                     <div className="main-data-dashboard animate-fade">
                         <div className="exam-summary-grid">
-                         {sortedExams.map(exam => (
-                        <div key={exam.typeExamen} className="exam-card-stat-unit">
-                            <div className="card-top">
-                                <h4>{exam.typeExamen.replace(/_/g, ' ')}</h4>
-                                <span className="tag-ok">Statut OK</span>
-                            </div>
+                            {sortedExams.map(exam => (
+                                <div key={exam.typeExamen} className="exam-card-stat-unit">
+                                    <div className="card-top">
+                                        <h4>{exam.typeExamen.replace(/_/g, ' ')}</h4>
+                                        <span className="tag-ok">Statut OK</span>
+                                    </div>
 
-                            {/* Barre de progression complétion */}
-                            <div className="completion-bar-wrapper">
-                                <div className="completion-bar-labels">
-                                    <span>Complétion</span>
-                                    <span>
-                                        {exam.stats.complets} / {exam.stats.totalEleves}
-                                    </span>
-                                </div>
-                                <div className="completion-bar-track">
-                                    <div 
-                                        className="completion-bar-fill"
-                                        style={{ 
-                                            width: `${exam.stats.totalEleves > 0 
-                                                ? (exam.stats.complets / exam.stats.totalEleves * 100) 
-                                                : 0}%`,
-                                            backgroundColor: exam.stats.complets === exam.stats.totalEleves 
-                                                ? '#10b981' : '#f59e0b'
-                                        }}
-                                    />
-                                </div>
-                            </div>
+                                    {/* Barre de progression complétion */}
+                                    <div className="completion-bar-wrapper">
+                                        <div className="completion-bar-labels">
+                                            <span>Complétion</span>
+                                            <span>
+                                                {exam.stats.complets} / {exam.stats.totalEleves}
+                                            </span>
+                                        </div>
+                                        <div className="completion-bar-track">
+                                            <div
+                                                className="completion-bar-fill"
+                                                style={{
+                                                    width: `${exam.stats.totalEleves > 0
+                                                        ? (exam.stats.complets / exam.stats.totalEleves * 100)
+                                                        : 0}%`,
+                                                    backgroundColor: exam.stats.complets === exam.stats.totalEleves
+                                                        ? '#10b981' : '#f59e0b'
+                                                }}
+                                            />
+                                        </div>
+                                    </div>
 
-                            <div className="card-middle-grid">
-                                <div className="m-item">
-                                    <span className="m-val">{exam.stats.moyenne}</span>
-                                    <span className="m-lab">Moyenne</span>
-                                </div>
-                                <div className="m-item">
-                                    <span className="m-val">{exam.stats.totalEleves}</span>
-                                    <span className="m-lab">Total Promo</span>
-                                </div>
-                                <div className="m-item highlight-green">
-                                    <span className="m-val">{exam.stats.complets}</span>
-                                    <span className="m-lab">Complétés</span>
-                                </div>
-                                <div className="m-item highlight-orange">
-                                    <span className="m-val">{exam.stats.incomplets}</span>
-                                    <span className="m-lab">Incomplets</span>
-                                </div>
-                                <div className="m-item">
-                                    <span className="m-val max">{exam.stats.max}</span>
-                                    <span className="m-lab">Max Élève</span>
-                                </div>
-                                <div className="m-item">
-                                    <span className="m-val min">{exam.stats.min}</span>
-                                    <span className="m-lab">Min Élève</span>
-                                </div>
-                            </div>
+                                    <div className="card-middle-grid">
+                                        <div className="m-item">
+                                            <span className="m-val">{exam.stats.moyenne}</span>
+                                            <span className="m-lab">Moyenne</span>
+                                        </div>
+                                        <div className="m-item">
+                                            <span className="m-val">{exam.stats.totalEleves}</span>
+                                            <span className="m-lab">Total Promo</span>
+                                        </div>
+                                        <div className="m-item highlight-green">
+                                            <span className="m-val">{exam.stats.complets}</span>
+                                            <span className="m-lab">Complétés</span>
+                                        </div>
+                                        <div className="m-item highlight-orange">
+                                            <span className="m-val">{exam.stats.incomplets}</span>
+                                            <span className="m-lab">Incomplets</span>
+                                        </div>
+                                        <div className="m-item">
+                                            <span className="m-val max">{exam.stats.max}</span>
+                                            <span className="m-lab">Max Élève</span>
+                                        </div>
+                                        <div className="m-item">
+                                            <span className="m-val min">{exam.stats.min}</span>
+                                            <span className="m-lab">Min Élève</span>
+                                        </div>
+                                    </div>
 
-                            <div className="card-bottom">
-                                <Link 
-                                    to={`/dashboard/${exam.typeExamen}`} 
-                                    state={{ promotion: selectedPromotion, population: selectedPopulation }}
-                                    className="btn-explore"
-                                >
-                                    Analyser
-                                </Link>
-                            </div>
-                        </div>
-                    ))}
+                                    <div className="card-bottom">
+                                        <Link
+                                            to={`/dashboard/${exam.typeExamen}`}
+                                            state={{ promotion: selectedPromotion, population: selectedPopulation }}
+                                            className="btn-explore"
+                                        >
+                                            Analyser
+                                        </Link>
+                                    </div>
+                                </div>
+                            ))}
                         </div>
 
                         {selectedPopulation === 'conseil' && (
@@ -872,10 +909,10 @@ const sortedExams = (examSummaries || []).filter(e => {
                                         <p>Analyse comparative des gains de points après examen de conseil.</p>
                                     </div>
                                     <div className="l-action-bar" style={{ display: 'flex', gap: '15px', alignItems: 'center' }}>
-                                        
+
                                         {/* BOUTON D'AFFICHAGE/MASQUAGE DES COLONNES */}
                                         <div style={{ position: 'relative' }}>
-                                            <button 
+                                            <button
                                                 onClick={() => setShowColMenu(!showColMenu)}
                                                 style={{
                                                     backgroundColor: '#475569', color: 'white', padding: '0.7rem 1.2rem',
@@ -893,20 +930,20 @@ const sortedExams = (examSummaries || []).filter(e => {
                                                     boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)', display: 'flex', flexDirection: 'column',
                                                     gap: '10px', minWidth: '180px'
                                                 }}>
-                                                    <label style={{display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem'}}>
-                                                        <input type="checkbox" checked={visibleCols.decision} onChange={() => setVisibleCols({...visibleCols, decision: !visibleCols.decision})} /> Décision Conseil
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                                                        <input type="checkbox" checked={visibleCols.decision} onChange={() => setVisibleCols({ ...visibleCols, decision: !visibleCols.decision })} /> Décision Conseil
                                                     </label>
-                                                    <label style={{display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem'}}>
-                                                        <input type="checkbox" checked={visibleCols.motif} onChange={() => setVisibleCols({...visibleCols, motif: !visibleCols.motif})} /> Motif
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                                                        <input type="checkbox" checked={visibleCols.motif} onChange={() => setVisibleCols({ ...visibleCols, motif: !visibleCols.motif })} /> Motif
                                                     </label>
-                                                    <label style={{display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem'}}>
-                                                        <input type="checkbox" checked={visibleCols.initiale} onChange={() => setVisibleCols({...visibleCols, initiale: !visibleCols.initiale})} /> Initiale
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                                                        <input type="checkbox" checked={visibleCols.initiale} onChange={() => setVisibleCols({ ...visibleCols, initiale: !visibleCols.initiale })} /> Initiale
                                                     </label>
-                                                    <label style={{display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem'}}>
-                                                        <input type="checkbox" checked={visibleCols.repechage} onChange={() => setVisibleCols({...visibleCols, repechage: !visibleCols.repechage})} /> Repêchage
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                                                        <input type="checkbox" checked={visibleCols.repechage} onChange={() => setVisibleCols({ ...visibleCols, repechage: !visibleCols.repechage })} /> Repêchage
                                                     </label>
-                                                    <label style={{display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem'}}>
-                                                        <input type="checkbox" checked={visibleCols.gain} onChange={() => setVisibleCols({...visibleCols, gain: !visibleCols.gain})} /> Gain
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                                                        <input type="checkbox" checked={visibleCols.gain} onChange={() => setVisibleCols({ ...visibleCols, gain: !visibleCols.gain })} /> Gain
                                                     </label>
                                                 </div>
                                             )}
@@ -923,18 +960,13 @@ const sortedExams = (examSummaries || []).filter(e => {
                                         >
                                             <i className="fa fa-file-pdf-o"></i> Exporter
                                         </button>
-                                        
+
                                         <div className="l-filter-group">
                                             <label>Statut Conseil :</label>
                                             <select
                                                 value={filterTypeConseil}
-                                                // Quand la promotion change
-                                                    onChange={(e) => { 
-                                                        setSelectedPromotion(e.target.value); 
-                                                        setSelectedPopulation('all');
-                                                        localStorage.setItem('selectedPromotion', e.target.value);
-                                                    }}
-                                                        className="filter-select-mini"
+                                                onChange={(e) => setFilterTypeConseil(e.target.value)}
+                                                className="filter-select-mini"
                                             >
                                                 <option value="all">Tous les statuts</option>
                                                 <option value="redoublant">Redoublants</option>
@@ -1032,7 +1064,7 @@ const sortedExams = (examSummaries || []).filter(e => {
                                         const list = filteredSourceData.filter(s => s.moyenne !== null && parseFloat(s.moyenne) < parseFloat(ajournementThreshold)).map(s => ({
                                             ...s,
                                             fullName: `${formatPrenom(s.prenom)} ${formatNom(s.nom)}`,
-                                            actionBtn: (<button className="btn-table-action" onClick={(e) => { e.stopPropagation();  setModalData(null);setSelectedStudent(s); }}>Dossier</button>)
+                                            actionBtn: (<button className="btn-table-action" onClick={(e) => { e.stopPropagation(); setModalData(null); setSelectedStudent(s); }}>Dossier</button>)
                                         }));
                                         showModal(`Simulation Ajournement (< ${ajournementThreshold})`, [
                                             { key: 'fullName', header: 'Nom & Prénom' },
@@ -1055,10 +1087,10 @@ const sortedExams = (examSummaries || []).filter(e => {
                                     {selectedPopulation === 'conseil' ? (
                                         <div className="m-card clickable orange" onClick={() => {
                                             showModal('Répartition de Réussite par Motif (≥ 12)', [
-                                                {key:'motif', header:'Motif'},
-                                                {key:'total', header:'Effectif Total'},
-                                                {key:'admis', header:'Admis (≥12)'},
-                                                {key:'taux', header:'Taux Réussite'}
+                                                { key: 'motif', header: 'Motif' },
+                                                { key: 'total', header: 'Effectif Total' },
+                                                { key: 'admis', header: 'Admis (≥12)' },
+                                                { key: 'taux', header: 'Taux Réussite' }
                                             ], motifStats);
                                         }}>
                                             <h5>Réussite / Motif</h5>
@@ -1072,7 +1104,7 @@ const sortedExams = (examSummaries || []).filter(e => {
                                                 fullName: `${formatPrenom(s.prenom)} ${formatNom(s.nom)}`,
                                                 actionBtn: (<button className="btn-table-action" onClick={(e) => { e.stopPropagation(); setModalData(null); setSelectedStudent(s); }}>Dossier</button>)
                                             }));
-                                            showModal('Alerte Redoublement (Critères cumulés)', [{key:'fullName', header:'Nom & Prénom'}, {key:'actionBtn', header:'Action'}], list);
+                                            showModal('Alerte Redoublement (Critères cumulés)', [{ key: 'fullName', header: 'Nom & Prénom' }, { key: 'actionBtn', header: 'Action' }], list);
                                         }}>
                                             <h5>Redoublement</h5>
                                             <div className="v">{countRedoublement}</div>
@@ -1080,13 +1112,13 @@ const sortedExams = (examSummaries || []).filter(e => {
                                         </div>
                                     )}
                                 </div>
-                                <div className="panel-footer-btn"> 
-                                  <Link 
-                                        to="/dashboard/general" 
+                                <div className="panel-footer-btn">
+                                    <Link
+                                        to="/dashboard/general"
                                         state={{ promotion: selectedPromotion, population: selectedPopulation }}
                                         className="btn-full-view"
                                     >
-                                        Accéder au Dashboard Détaillé 
+                                        Accéder au Dashboard Détaillé
                                     </Link>
                                 </div>
                             </div>
@@ -1100,7 +1132,7 @@ const sortedExams = (examSummaries || []).filter(e => {
                     student={selectedStudent}
                     typeExamen="General"
                     examSubjects={[]}
-                     selectedPromotion={selectedPromotion}
+                    selectedPromotion={selectedPromotion}
                     onClose={() => setSelectedStudent(null)}
                 />
             )}
